@@ -105,4 +105,4 @@
 |---|---|---|
 | `84d17dd` | — | first commit (pre-existing placeholder README) |
 | `a2e1fe8` | 0 | chore: Step 0 environment, git hygiene, tracker & README outline |
-| (Phase 1) | 1 | feat(core): Phase 1 - SQLite WAL data layer, 9 models, PII/injection/rate-limit security, seed script + 56 tests |
+| `3368f86` | 1 | feat(core): Phase 1 - SQLite WAL data layer, 9 models, PII/injection/rate-limit security, seed script + 56 tests |
