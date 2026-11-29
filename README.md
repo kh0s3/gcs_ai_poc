@@ -60,7 +60,9 @@ The AI is an **intermediary, never the final authority** on sensitive tasks (non
 WhatsApp, client email and internal staff email are **simulated** (CLI + Streamlit). Channels and the email bus sit behind adapter interfaces so real **WhatsApp Business API, Gmail API and voice transcription** can be plugged in later without touching the agents.
 
 ## 3. Tech stack
-Python 3.12 (`.venv`) · LangGraph · Pydantic v2 · Google Gemini (`langchain-google-genai`) · SQLModel/SQLite (WAL) · ChromaDB · APScheduler · Streamlit · pytest
+Python 3.12 (`.venv`) · LangGraph · Pydantic v2 · Google Gemini via `langchain-google-genai` (`gemini-3.8-flash` for reasoning, `gemini-3.5-flash-lite` for high-volume steps) · SQLModel/SQLite (WAL) · ChromaDB (local ONNX embeddings) · APScheduler · Streamlit · pytest
+
+**LLM resilience:** `LLM_MODE=mock` gives a deterministic offline LLM for tests; with `LLM_AUTO_FALLBACK_ON_429=true` the app switches to mock automatically if Gemini returns HTTP 429 / quota errors mid-demo, and the Streamlit UI offers a 1-click Gemini ⇄ Mock toggle.
 
 ## 4. Project structure (target)
 ```text
@@ -82,20 +84,57 @@ py -3.12 -m venv .venv                       # Python 3.12 is required (3.14 bre
 .venv\Scripts\python.exe --version           # -> Python 3.12.x
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env                       # then set GOOGLE_API_KEY, PII_HASH_SALT
-```
-*(Run/test commands are added as each phase lands.)*
 
-## 6. Build log
+.venv\Scripts\python.exe scripts\01_init_mock_db.py --reset   # build + seed data/gcs_poc.db
+.venv\Scripts\python.exe -m pytest                         # full test suite
+```
+
+## 6. Phase 1 — Data layer & security (implemented)
+
+### 6.1 Database (`core/database.py`, `core/models.py`)
+- `create_db_engine()` resolves `DATABASE_URL` against the project root and registers a `connect` event that runs `PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL` on **every** new SQLite connection. A test proves a second engine can read while a write transaction is open.
+- All timestamps are timezone-aware UTC, which maps directly to PostgreSQL `timestamptz`.
+
+| Table | Purpose | Notes |
+|---|---|---|
+| `pii_vault` | token ⇄ raw PII | only `cs_lead` / `management` may unmask |
+| `sessions` | per-conversation state | `ai_locked`, `lock_reason`, sentiment, urgency, active agent |
+| `products_inventory` | live stock per SKU | `supplier_cost_usd` is confidential and never exposed by tools |
+| `hot_models` | fixed-price items Bridge may quote alone | `max_autoquote_qty` caps autonomous quoting |
+| `products_warranty` | serial-level warranty registry | purchase date, end date, coverage, exclusions, RMA policy |
+| `quotes` | issued quotes | HMAC `signature` over price/qty/client/expiry, used by Course's anti-fraud check |
+| `draft_orders` | orders built from verified quotes | `stock_confirmed` set only by a Stock-team email |
+| `tickets` | repair / warranty cases | `rma_authorized` set only by a technician email |
+| `pending_actions` | everything waiting on a human | spec columns + `action_type`, `last_reminder_at`, `resolved_at` |
+
+### 6.2 Security (`core/security.py`)
+| Control | How it works |
+|---|---|
+| **PII masking** | Emails → Lebanese phones (`+961`, `00961`, `03…`, `7x…`, `81…`, landlines; validated by length/prefix) → names (WhatsApp profile name, "my name is / esmi / je m'appelle / ana X", email signatures, `اسمي`). Each value is normalized, then HMAC-SHA-256 with `PII_HASH_SALT` → deterministic tokens such as `CLIENT_5559`, `PHONE_…`, `EMAIL_…`, `NAME_…`. The same number in any format maps to the same token. Product codes and serials are left untouched. |
+| **Prompt-injection firewall** | 13 rules (EN/FR/Arabizi): instruction override, role hijack, prompt leak, fake `<system>` tags, jailbreak modes, price manipulation, supplier-cost exfiltration, state tampering, SQL payloads, code fences. HIGH matches are redacted to `[REDACTED_INSTRUCTION]`, MEDIUM ones add to a score, and the message is flagged at score ≥ 3. Unicode NFKC normalization plus zero-width stripping defeats simple obfuscation, and payloads are capped at 2,000 chars. `wrap_untrusted()` fences client text as data for the LLM. |
+| **Rate limiting** | Thread-safe sliding window per client token (`RATE_LIMIT_MAX_MSGS` per `RATE_LIMIT_WINDOW_SECONDS`) against Denial-of-Wallet spam. |
+| **Quote signing** | `sign_payload` / `verify_signature` (constant-time compare) detect any altered price, quantity, client or expiry. |
+
+### 6.3 Mock data (`data/legacy_exports/`, `scripts/01_init_mock_db.py`)
+- **34 SKUs** across laptops (Asus Vivobook/TUF/ROG, Lenovo ThinkPad, HP), servers (Dell PowerEdge, HPE ProLiant), printers (HP, Canon, Epson), Hikvision cameras/NVR/DVR/PTZ, APC UPS, solar (inverter, panels, LiFePO4), networking (TP-Link, MikroTik, UniFi, Cisco), cables, monitors, projectors and money counters. Stock levels include out-of-stock and low-stock items.
+- **12 hot models** with fixed USD prices; **6 sold serials**, some in warranty and some expired.
+- **Live mock state:** 4 quotes (a valid hot-model quote, one **expired by date while its status still says ISSUED** to test the date check, a Pricing-Manager-approved B2B server quote, one converted to an order), 1 draft order and 3 tickets (open, in repair, resolved).
+- All clients are fictional; their PII is tokenized at import, so business tables only contain `CLIENT_xxxx`. Staff addresses use the reserved `.example` domain.
+
+### 6.4 Tests (`tests/`, 56 passing)
+`test_database.py` (pragmas on every connection, 9 tables, required `pending_actions` columns, WAL concurrent read, rollback), `test_security.py` (phone normalization matrix, deterministic tokens, name patterns in EN/FR/Arabizi/Arabic, no false positives on products and serials, role-guarded unmask, 10 attack types, 7 benign multilingual messages, obfuscation, rate limiter, signature tampering), `test_seed.py` (counts, idempotency, category coverage, foreign-key integrity, no raw PII outside the vault, valid signatures, warranty mix).
+
+## 7. Build log
 
 | Step | Status | What was done |
 |---|---|---|
-| **Step 0 — Environment, Git & LLM check** | ✅ Done | Detected Windows 11 with Python 3.14 (global) and 3.12; created `.venv` on **Python 3.12.10**; pointed VS Code at it; added `.gitignore`, `.env.example`, draft `requirements.txt`, `tracker.md` and this README; confirmed git `main` + `origin`. LLM chosen: **Google Gemini** (requires an AI Studio / Vertex API key, see tracker open issues). |
-| Phase 1 — DB, models, security, seed data | ⏳ Next | |
-| Phase 2 — Config, static RAG docs, transcripts, `rag_engine` | ⬜ | |
+| **Step 0 — Environment, Git & LLM check** | ✅ Done | Detected Windows 11 with Python 3.14 (global) and 3.12; created `.venv` on **Python 3.12.10**; pointed VS Code at it; added `.gitignore`, `.env.example`, draft `requirements.txt`, `tracker.md` and this README; confirmed git `main` + `origin`. LLM: **Google Gemini** via an AI Studio API key. |
+| **Phase 1 — DB, models, security, seed data** | ✅ Done | `core/settings.py`, `core/database.py` (WAL engine), `core/models.py` (9 tables), `core/security.py` (PII vault, injection firewall, rate limiter, quote signing), 3 legacy CSVs, `scripts/01_init_mock_db.py`, 56 pytest tests passing. |
+| Phase 2 — Config, static RAG docs, transcripts, `rag_engine` | ⏳ Next | |
 | Phase 3 — Agents + LangGraph | ⬜ | |
 | Phase 4 — Email bus + SLA tracker | ⬜ | |
 | Phase 5 — Miner, eval gate, Streamlit UI | ⬜ | |
 
-## 7. Reference documents
+## 8. Reference documents
 - *AI Integration in the Market — Use Case* (Word report): readiness assessment, architecture, handoff matrix, PoC strategy, 6-month roadmap.
 - *CPaaS — Use Case* (slide deck): summary of the above.

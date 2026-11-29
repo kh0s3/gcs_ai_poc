@@ -1,0 +1,7 @@
+serial_number,sku,client_phone,purchase_date,warranty_months,coverage_terms,exclusions,rma_policy
+N5K0LP1234567,ASUS-FX507ZC4-I5,+961 71 234 567,2026-05-14,12,"Manufacturer defects in motherboard, display, keyboard, battery (6 months for battery)","Physical/liquid damage, broken seals, power surge damage, software issues","Repair first; replacement only if repair impossible, technician approval required"
+R9L2-AX55-88213,TPL-ARCHERAX55,+961 3 456 789,2024-02-02,24,"Hardware failure under normal use","Lightning/surge damage, firmware modification","Swap from stock after technician bench test"
+FJ1122334,HIK-DS7608NXI-K2,+961 3 456 789,2026-08-20,24,"NVR hardware, PoE ports, power supply","HDDs (separate vendor warranty), lightning, wrong PSU","Bench test by CCTV technician; RMA to Hikvision distributor if confirmed"
+AS2304011187,APC-SMT1500IC,+961 1 345 678,2025-01-10,24,"UPS electronics; battery covered 12 months","Battery after 12 months, overload damage, wrong installation","Technician must confirm fault; advance replacement for B2B with SLA contract"
+AS2111045522,APC-BX1200MI,+961 76 345 678,2023-11-03,24,"UPS electronics and battery","Overload, physical damage","Technician must confirm fault"
+CNB7Q81234,HP-LJ4003DN,+961 1 345 678,2026-02-27,12,"Printer mechanism, formatter, fuser","Toner/drum consumables, paper jams from non-spec media","On-site or bench repair by printer technician"

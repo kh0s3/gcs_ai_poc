@@ -1,0 +1,35 @@
+sku,brand,model,category,description,stock_qty,location,lead_time_days,supplier_cost_usd
+ASUS-X1504VA-I5,Asus,Vivobook 15 X1504VA,Laptops,"15.6"" FHD, Core i5-1335U, 8GB RAM, 512GB SSD",24,Main Warehouse,3,455.00
+ASUS-FX507ZC4-I5,Asus,TUF Gaming F15 FX507ZC4,Laptops,"15.6"" 144Hz, Core i5-12500H, RTX 3050 4GB, 16GB, 512GB SSD",9,Main Warehouse,5,690.00
+ASUS-G614JV-I7,Asus,ROG Strix G16 G614JV,Laptops,"16"" 165Hz, Core i7-13650HX, RTX 4060 8GB, 16GB, 1TB SSD",2,Showroom,10,1140.00
+LEN-E14G5-I7,Lenovo,ThinkPad E14 Gen 5,Laptops,"14"" WUXGA, Core i7-1355U, 16GB, 512GB SSD, business",11,Main Warehouse,5,760.00
+HP-250G10-I3,HP,250 G10,Laptops,"15.6"" FHD, Core i3-1315U, 8GB, 256GB SSD",31,Main Warehouse,3,330.00
+DELL-R250-E2314,Dell,PowerEdge R250,Servers,"1U rack server, Xeon E-2314, 16GB ECC, 2x1TB HDD",1,Main Warehouse,21,1550.00
+HPE-DL380G11-S4410,HPE,ProLiant DL380 Gen11,Servers,"2U rack server, Xeon Silver 4410Y, 32GB, 8SFF, 800W PSU",0,Supplier,30,4300.00
+HP-LJ4003DN,HP,LaserJet Pro 4003dn,Printers,"Mono laser, 40ppm, duplex, network",14,Main Warehouse,4,265.00
+CANON-MF453DW,Canon,i-SENSYS MF453dw,Printers,"Mono laser MFP, 38ppm, Wi-Fi, ADF",6,Main Warehouse,7,370.00
+EPSON-L3250,Epson,EcoTank L3250,Printers,"Ink tank colour MFP, Wi-Fi",40,Main Warehouse,3,148.00
+HIK-DS2CD1043G2-I,Hikvision,DS-2CD1043G2-I,Security,"4MP IP bullet camera, 2.8mm, 30m IR, PoE",120,Main Warehouse,3,36.00
+HIK-DS2CE16D0T-IRF,Hikvision,DS-2CE16D0T-IRF,Security,"2MP Turbo HD analog bullet camera, 3.6mm",200,Main Warehouse,3,11.50
+HIK-DS7608NXI-K2,Hikvision,DS-7608NXI-K2,Security,"8-channel AcuSense NVR, 2 SATA, 4K output",18,Main Warehouse,5,128.00
+HIK-DS7204HQHI-K1,Hikvision,DS-7204HQHI-K1,Security,"4-channel Turbo HD DVR, 1 SATA",35,Main Warehouse,3,42.00
+HIK-DS2DE4425IW-DE,Hikvision,DS-2DE4425IW-DE,Security,"4MP 25x PTZ IP camera, 100m IR",3,Main Warehouse,14,310.00
+APC-BX1200MI,APC,Back-UPS BX1200MI,UPS & Solar,"1200VA / 650W line-interactive UPS, AVR",45,Main Warehouse,3,88.00
+APC-SMT1500IC,APC,Smart-UPS SMT1500IC,UPS & Solar,"1500VA / 1000W pure sine, LCD, SmartConnect",7,Main Warehouse,7,445.00
+APC-SRV3KI,APC,Easy UPS SRV3KI,UPS & Solar,"3kVA online double-conversion UPS",4,Main Warehouse,10,690.00
+SOL-INV-5KW-HYB,Growatt,SPF 5000 ES,UPS & Solar,"5kW off-grid hybrid inverter, 48V, built-in MPPT",8,Main Warehouse,7,520.00
+SOL-PNL-550W-MONO,Jinko,Tiger Neo 550W,UPS & Solar,"550W mono PERC solar panel",96,Main Warehouse,5,92.00
+SOL-BAT-LFP-5KWH,Generic,LiFePO4 48V 100Ah,UPS & Solar,"5.12kWh lithium battery, 6000 cycles, BMS",10,Main Warehouse,10,980.00
+TPL-ARCHERAX55,TP-Link,Archer AX55,Networking,"AX3000 dual-band Wi-Fi 6 router",38,Main Warehouse,3,52.00
+TPL-DECOX20-3P,TP-Link,Deco X20 (3-pack),Networking,"AX1800 whole-home mesh Wi-Fi 6",12,Main Warehouse,5,145.00
+MIK-HAPAX2,MikroTik,hAP ax2,Networking,"Dual-band Wi-Fi 6 router, 5x GbE",15,Main Warehouse,5,78.00
+UBNT-U6LITE,Ubiquiti,UniFi U6 Lite,Networking,"Wi-Fi 6 ceiling access point, PoE",22,Main Warehouse,5,92.00
+CISCO-CBS250-24T,Cisco,CBS250-24T-4G,Networking,"24-port GbE smart switch, 4x SFP",5,Main Warehouse,10,265.00
+TPL-SG1008D,TP-Link,TL-SG1008D,Networking,"8-port gigabit desktop switch",80,Main Warehouse,3,13.00
+CAB-CAT6-UTP-305,Generic,Cat6 UTP 305m box,Cables,"Cat6 UTP 23AWG pure copper, 305m",60,Main Warehouse,3,78.00
+CAB-HDMI21-2M,Generic,HDMI 2.1 cable 2m,Cables,"8K/60 4K/120 HDMI 2.1, 2m",300,Showroom,2,3.50
+CAB-FIB-SC-LC-3M,Generic,Fiber patch cord SC-LC 3m,Cables,"Single-mode duplex SC/UPC-LC/UPC, 3m",150,Main Warehouse,3,2.20
+MON-SAM-S24C310,Samsung,S24C310 24in,Monitors,"24"" IPS FHD 75Hz monitor",27,Main Warehouse,3,92.00
+MON-DELL-P2423,Dell,P2423 24in,Monitors,"24"" WUXGA IPS business monitor, USB hub",8,Main Warehouse,5,198.00
+PRJ-EPSON-EBX49,Epson,EB-X49,Projectors,"XGA 3LCD projector, 3600 lumens",6,Main Warehouse,7,395.00
+MNY-CNT-UV-MG,Generic,Bill counter UV/MG,Money Counters,"Banknote counter with UV/MG/IR counterfeit detection, USD/LBP",19,Showroom,5,85.00
