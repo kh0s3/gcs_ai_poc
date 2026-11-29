@@ -1,0 +1,30 @@
+# --- Python / venv ---
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Secrets ---
+.env
+*.key
+credentials*.json
+token*.json
+
+# --- Runtime data (SQLite WAL side-files, vector store, checkpoints) ---
+data/*.db-wal
+data/*.db-shm
+data/chroma_db/
+data/*.db
+data/*.sqlite
+
+# --- Generated eval artefacts ---
+data/eval/*.generated.jsonl
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json

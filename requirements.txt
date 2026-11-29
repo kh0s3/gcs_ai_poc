@@ -1,0 +1,27 @@
+# Install ONLY inside the Python 3.12 .venv:
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# --- Core data layer ---
+sqlmodel>=0.0.22
+SQLAlchemy>=2.0
+python-dotenv>=1.0
+PyYAML>=6.0
+
+# --- Agents / orchestration ---
+pydantic>=2.7
+langgraph>=0.2
+langgraph-checkpoint-sqlite>=2.0
+langchain-core>=0.3
+langchain-google-genai>=2.0      # Gemini via Google AI Studio API key
+
+# --- Static RAG ---
+chromadb>=0.5
+
+# --- SLA scheduler ---
+APScheduler>=3.10,<4
+
+# --- UI ---
+streamlit>=1.38
+
+# --- Tests ---
+pytest>=8.0
