@@ -44,11 +44,11 @@ The AI is an **intermediary, never the final authority** on sensitive tasks (non
 
 ### 2.2 Data, RAG & SLA design
 - **One SQLite DB** (`data/gcs_poc.db`) through SQLModel/SQLAlchemy, `DATABASE_URL` in `.env` (1-line switch to PostgreSQL). `WAL` + `busy_timeout=5000` on every connection.
-- **Tables:** `pii_vault`, `sessions`, `products_inventory`, `hot_models`, `products_warranty`, `quotes`, `draft_orders`, `tickets`, `pending_actions`.
+- **Tables:** `pii_vault`, `sessions`, `products_inventory`, `hot_models`, `products_warranty`, `quotes`, `draft_orders`, `tickets`, `pending_actions`, plus (Phase 4) `email_messages` (persisted internal email threads) and `client_notifications` (asynchronous client outbox).
 - **Legacy CSVs** in `data/legacy_exports/` are read-only bulk imports — never live state.
 - **Static RAG** (ChromaDB, `agent_scope` metadata filter) holds only tribal knowledge: store policies, shipping/ETA guidelines, Arabizi glossary, quoting & warranty rules. **Live stock, prices, quotes and tickets always come from SQLite tools.**
 - **Config, not RAG:** staff emails (`config/staff_directory.json`) and handoff thresholds (`config/handoff_rules.yaml`).
-- **SLA tracker:** APScheduler polls `pending_actions` (`WAITING_INTERNAL` and overdue) → reminder email; `reminder_count >= 2` → escalate to CS Lead. `DEMO_FAST_SLA=true` shrinks deadlines to ~20–30 s for demos.
+- **SLA tracker:** APScheduler polls `pending_actions` (`WAITING_INTERNAL` and overdue) → reminder email on the same thread; once `reminder_count >= 2`, one escalation to the CS Lead (status `ESCALATED`, never repeated). `DEMO_FAST_SLA=true` shrinks deadlines to ~20–30 s for demos. Staff replies on a thread wake the paused agent (Phase 4, §10).
 
 ### 2.3 Security guardrails
 - **PII hashing:** `+961` phones, emails and names → deterministic salted SHA-256 tokens (e.g. `CLIENT_8841`) stored in `pii_vault`; only masked text reaches the LLM.
@@ -62,7 +62,7 @@ WhatsApp, client email and internal staff email are **simulated** (CLI + Streaml
 ## 3. Tech stack
 Python 3.12 (`.venv`) · LangGraph · Pydantic v2 · Google Gemini via `langchain-google-genai` (`gemini-3.8-flash` for reasoning, `gemini-3.5-flash-lite` for high-volume steps) · SQLModel/SQLite (WAL) · ChromaDB (local ONNX embeddings) · APScheduler · Streamlit · pytest
 
-**LLM resilience:** `LLM_MODE=mock` gives a deterministic offline LLM for tests; with `LLM_AUTO_FALLBACK_ON_429=true` the app switches to mock automatically if Gemini returns HTTP 429 / quota errors mid-demo, and the Streamlit UI offers a 1-click Gemini ⇄ Mock toggle.
+**LLM resilience:** `LLM_MODE=mock` gives a deterministic offline LLM for tests. Each Gemini call goes through a ladder: retry the same model once on a dropped connection or a 500/502/503, then switch between `GEMINI_MODEL` and `GEMINI_FAST_MODEL`, then fall back to the mock for that call only. A 429/quota error switches to the mock for good (`LLM_AUTO_FALLBACK_ON_429=true`). Every reply records which model actually answered (§9). The Streamlit UI offers a 1-click Gemini ⇄ Mock toggle.
 
 ## 4. Project structure (target)
 ```text
@@ -70,9 +70,10 @@ gcs_ai_poc/
 ├── config/            staff_directory.json, handoff_rules.yaml
 ├── data/              legacy_exports/, rag_docs/, raw_transcripts/
 ├── scripts/           01_init_mock_db.py, 02_transcript_miner.py
-├── core/              settings, config, database, models, security, rag_engine, state_tracker, email_bus
+├── core/              settings, config, database, models, security, rag_engine,
+│                      email_bus (persisted internal threads), state_tracker (APScheduler SLA monitor)
 ├── agents/            schemas, language, llm, tools, i18n, deps, atlas, bridge, course, dock,
-│                      graph (LangGraph + SqliteSaver + GcsAssistant), cli, live_smoke
+│                      graph (LangGraph + SqliteSaver + GcsAssistant), staff_replies, wakeups, cli, live_smoke
 ├── tests/             pytest suites per phase
 ├── eval_runner.py     95 % accuracy gate over golden_eval_dataset.jsonl
 └── app.py             Streamlit dual-inbox simulator
@@ -90,9 +91,11 @@ copy .env.example .env                       # then set GOOGLE_API_KEY, PII_HASH
 .venv\Scripts\python.exe -m pytest                            # full test suite
 .venv\Scripts\python.exe -m pytest -m "not rag_local"         # skip the real-embedding retrieval tests
 .venv\Scripts\python.exe -m pytest -m live                     # opt-in: real Gemini calls (uses quota)
-.venv\Scripts\python.exe -m agents.live_smoke                  # one-command live Gemini structured-output check
+.venv\Scripts\python.exe -m agents.live_smoke                  # live Gemini check: prints the model that really answered
+.venv\Scripts\python.exe -m agents.live_smoke --list-models    # + lists the Gemini models your API key can call
 .venv\Scripts\python.exe -m agents.cli --mock                  # interactive conversation simulator (offline)
 .venv\Scripts\python.exe -m agents.cli --mock --script data\raw_transcripts\whatsapp\wa_02_hot_quote_missing_qty.txt
+# Phase 4 CLI commands: /emails  /sla  /reply <THREAD> <pm|procurement|sales|stock|cs_lead|tech> <text>  /tick  /inbox
 ```
 
 **Always run from inside `gcs_ai_poc/`.** Open `gcs_ai_poc` itself as the VS Code folder. If the IDE workspace is the parent folder, its Test Explorer runs pytest with the parent as rootdir and drops a stray `.pytest_cache/` there. On 2026-11-30 one such cache in `M510 - AI Selected Applications\` was found and removed; the course files there were not touched. `pytest.ini` registers the `rag_local` / `live` markers, and `tests/conftest.py` registers them again so unknown-mark warnings cannot appear under another rootdir. `--strict-markers` is on.
@@ -261,7 +264,97 @@ InboundMessage (channel adapter: CLI now; Streamlit / WhatsApp / Gmail later)
 ### 8.6 Tests (323 passing offline + 4 opt-in live; 0 warnings)
 `test_language.py` (language, normalization, human/abuse/threat detectors, false positives, entities, intents) · `test_llm.py` (mock determinism, 429 sticky fallback, per-call fallback, toggle, factory, 503 retry on the fast model) · `test_tools.py` (22 read and 5 write boundary checks, no `supplier_cost`, product matcher, company-contact allowlist) · `test_agents.py` (end-to-end conversations through the compiled graph: Arabizi/FR/AR FAQ, BoB Finance, Aramex, hotline unmasked, Atlas never prices, 4 lock types + silent forwarding + CS Lead unlock, frustration streak, injection → lock, rate limit, no raw PII to the LLM/state, signed hot quote, 4 Track-B reasons with no numbers, Procurement for out-of-stock, French CCTV kit → PM, duplicate suppression, price injection, order + never-ready-until-Stock, expired/fake/tampered/price-mismatch/foreign quotes, ETA follow-up, cancel vs needs-human, Dock tips→serial→ticket→tech, existing ticket, tech-only updates, RMA never authorized, bare-serial routing, **SqliteSaver resume across restarts**, replies in 4 languages) · `test_live_gemini.py` (`@pytest.mark.live`, deselected by default).
 
-## 9. Build log
+## 9. Pre-Phase 4 fix — Live Gemini resilience (2026-12-01)
+
+**Symptom.** `python -m agents.live_smoke` failed with `RemoteProtocolError: Server disconnected without sending a response` on its first triage call, while the offline suite passed.
+
+**Diagnosis.** A direct check with the project API key showed:
+- **Both configured model IDs exist** (`models.list()` lists `gemini-3.8-flash` and `gemini-3.5-flash-lite`), so `.env` needs no change. `python -m agents.live_smoke --list-models` prints the full list.
+- `gemini-3.8-flash` (and 3.7 / 3.6) were returning **503 "high demand"** or **504 DEADLINE_EXCEEDED**, and one raw call hung for 220 s before its 503. `gemini-3.5-flash-lite` answered in about 0.5 s.
+- The `RemoteProtocolError` was a **transport drop** (server or middlebox closed the socket on a cold connection), not an invalid model. It did not happen again in 4 later runs. The old adapter retried only a 503, and only for the FAQ, so a raw httpx error during triage escaped `GeminiLLM`.
+
+**Fix (`agents/llm.py`).**
+
+| Failure | Behaviour |
+|---|---|
+| Transport error (`RemoteProtocolError`, `ConnectError`, `RemoteDisconnected`, `ReadError`, connection reset…) or HTTP 500/502/503 | Retry the **same model** once after `LLM_RETRY_BACKOFF_SECONDS` (0.5 s). A dropped socket also discards the cached client, so the retry opens a **fresh HTTP connection pool** |
+| Client timeout or **HTTP 504** | No same-model retry: a second wait would only double the latency (seen live: 2 × ~29 s). Go straight to the other model |
+| Still failing | Switch models: triage `GEMINI_FAST_MODEL → GEMINI_MODEL`, FAQ `GEMINI_MODEL → GEMINI_FAST_MODEL` (an invalid or unknown model also falls through) |
+| Every model failed | `FallbackLLM` answers **that call** from the deterministic mock, so a dropped socket never crashes an agent turn |
+| 429 / quota | No retry; switch to the mock for good (`LLM_AUTO_FALLBACK_ON_429=true`) |
+
+Errors are classified by walking the whole `__cause__`/`__context__` chain, so wrapped SDK errors are recognised too (`is_transport_error`, `is_timeout_error`, `is_transient_error`, `error_kind`). `GEMINI_API_KEY` is accepted as an alias of `GOOGLE_API_KEY`.
+
+**Honest provenance.** Every call records an `LLMCall(task, served_by, requested, attempts)`. `AgentReply.llm_calls` / `llm_degraded` (shown by the CLI) and `live_smoke` print the model that **actually** answered. Example from the verification run:
+```text
+OK  30.9s FAQ (arabizi): 'Ahlan! Nahar el-Sabit, nehna maftouhin min ... 9:00 ... 1:30 ...'
+      served_by=gemini-3.5-flash-lite [FALLBACK from gemini-3.8-flash; failed: gemini-3.8-flash: HTTP 504]
+Live models that actually answered: gemini-3.5-flash-lite | checks served by a fallback model: 1
+RESULT: PASS (all checks answered by a live Gemini model; mock never used)
+```
+Atlas now decides "this was an extractive mock answer" from that provenance instead of the backend name, so an answer from a per-call fallback still gets its intro line.
+
+**Latency knob.** While the 3.6–3.8 Flash tier is congested, an FAQ can wait up to `LLM_TIMEOUT_SECONDS` (30) before the fallback model answers. Set `LLM_TIMEOUT_SECONDS=15` to cap demo latency, or point `GEMINI_MODEL` at a less loaded model. `gemini-3.5-flash` answered (slowly) during the check.
+
+**Tests:** `tests/test_llm_resilience.py` (26) simulates `RemoteProtocolError` offline, covering same-model retry with a new client, cause-chain detection, the status matrix, 404 → fast model without retry, timeout/504 skip, no retry on 429, ladder exhaustion notes and an **end-to-end agent turn that survives a dropped socket**.
+
+## 10. Phase 4 — Persisted email bus, staff-reply wake-ups & SLA monitor (implemented)
+
+### 10.1 New tables
+| Table | Key columns | Purpose |
+|---|---|---|
+| `email_messages` | `message_id` PK, `thread_id`, `direction` (outbound/inbound), `kind` (`REQUEST`, `NOTIFICATION`, `REMINDER`, `ESCALATION`, `STAFF_REPLY`, `SYSTEM_REPLY`), `sender`, `to_json`, `cc_json`, `subject`, `body`, `action_type`, **`action_id` → `pending_actions`**, `client_hash`, **`session_id`**, **`ref_type` / `ref_id`** (quote_request / quote / order / ticket / handoff), `in_reply_to`, `content_hash`, `pii_redacted`, `processed_at`, `processing_result` | Every AI→staff email and staff→AI reply, shared by the agents, the scheduler and the Phase 5 inbox across restarts |
+| `client_notifications` | `notification_id`, `session_id`, `client_hash`, `agent`, `language`, `text`, `kind`, `action_id`, **`source_message_id` UNIQUE**, `delivered_at` | Asynchronous client messages produced by wake-ups (the client chat "outbox") |
+
+`pending_actions` keeps its Phase 1 columns. Its payload now also carries `session_id`, `language` and `cc` for every action type; reminder state uses the existing `reminder_count`, `last_reminder_at` and `status=ESCALATED` columns. Existing databases get the new tables automatically: `GcsAssistant.from_env()` runs the idempotent `init_db()`.
+
+### 10.2 Persisted internal email bus (`core/email_bus.py`)
+- `EmailBus` adapter contract: `send(email, session=None)`, `receive(email)`, `get`, `all`, `thread`, `threads`, `inbox_for`, `unprocessed_inbound`, `claim`, `set_result`. `PersistentEmailBus(engine)` is the runtime default; `InMemoryEmailBus` is kept for fast unit tests. A Gmail adapter can implement the same contract later.
+- **Atomic with the business change.** Agents pass their open, table-guarded session, so a `pending_actions` row and its request email commit or roll back **together**. A test crashes the transaction after sending and asserts that neither row exists. This also avoids a second SQLite writer during a turn.
+- **Zero raw client PII.** `EmailPIIGuard` (`core/security.py`) masks every subject and body before storage using a **read-only** vault lookup: a known value becomes its existing `PHONE_/EMAIL_/NAME_` token, an unknown one becomes `[PHONE_REDACTED]`. It never writes `pii_vault`, so it is safe inside another transaction. Company contacts (hotline, staff domain) are allowlisted. `allow_raw_pii=True` is honoured **only** when every recipient is an unmask-authorized role (`cs_lead` / `management`).
+- **De-duplication.** An inbound email is a duplicate if it has the same `message_id` (re-delivery) or the same sender + thread + text, ignoring quoted history and whitespace (`content_hash`).
+
+### 10.3 Staff-reply wake-ups (`agents/wakeups.py`, parsers in `agents/staff_replies.py`)
+```text
+staff reply -> bus.receive (persist, PII guard, dedupe) -> StaffReplyProcessor.process
+   one agent transaction: CLAIM inbound row (UPDATE ... WHERE processed_at IS NULL) -> check sender + action state
+   -> apply (quote / order / ticket / session) -> client_notifications row -> system reply on the thread -> commit
+   -> mirror the client message into the LangGraph thread (GcsAssistant.post_agent_message)
+```
+| Thread | Allowed senders | Effect |
+|---|---|---|
+| QUOTE_APPROVAL → **Bridge** | `pricing_manager` (price, validity, decline, SKU); `procurement` (stock ETA only; a price from Procurement is ignored) | PM price → **HMAC-signed `PRICING_MANAGER` quote** (validity defaults to 168 h, **capped at 336 h**), action RESOLVED, client receives the quote in their language, graph state gets `last_quote_id` so "confirm" goes through Course's anti-fraud check. Decline → "a sales rep will contact you", no numbers. Procurement ETA → client gets the ETA, the thread is handed to the PM with a fresh SLA. No price, no SKU (kits) or no quantity → `needs_input:*` and a system reply asking for it |
+| ORDER_PREPARATION → **Course** | `stock` (ready / delay + new ETA / dispatched); `sales` (dispatched / delivered **only after** Stock confirmed); `procurement` (ETA) | READY sets `stock_confirmed`, `READY_CONFIRMED` and resolves the action. Only then can the client be told "ready". Delay updates `expected_eta` and tells the client the new date. Dispatch/delivery follow the order state machine |
+| TECH_UPDATE → **Dock** | the ticket's **assigned technician** only | Ticket status / diagnosis / ETA; `rma_authorized` only from the technician. **Staff-only content is stripped** (`INTERNAL:` lines, `--- internal ---` blocks, supplier/cost/margin lines, staff emails); a `CLIENT:` section, if present, is the only text forwarded. Non-final updates keep the action open with a fresh SLA |
+| HUMAN_HANDOFF → **Atlas** | `cs_lead` / `management` | Acknowledges the handoff (stops SLA nudges); `UNLOCK` hands the session back to the AI; `CLIENT:` lines are relayed to the client as the human agent |
+
+**Idempotency & corruption guards:** re-delivered and identical emails are no-ops. The claim `UPDATE` makes concurrent processing exactly-once (tested with 4 threads). `client_notifications.source_message_id` is UNIQUE. A second PM reply to a RESOLVED quote request is stored and answered on the thread, but issues **no second quote** and sends **no client message**. Replies to cancelled orders or closed tickets change nothing. Repeated READY, dispatched or delivered events are ignored. A crashing handler marks the email `error:*` instead of retrying it forever. Every write still goes through the owning agent's table allowlist; `email_messages` and `client_notifications` were added to each agent's write set.
+
+### 10.4 APScheduler SLA & escalation monitor (`core/state_tracker.py`)
+- `SlaMonitor.tick_once(now=...)` is **deterministic**, so the tests drive it with explicit timestamps and never call `time.sleep`. Each tick: (1) processes any unprocessed inbound replies (hook for a future Gmail poller); (2) for each overdue `WAITING_INTERNAL` action, sends a **reminder on the same thread** (to the assignee, CC the original CCs), increments `reminder_count`, sets `last_reminder_at` and pushes the deadline one SLA window; after `max_reminders` (2) it sends **one** escalation to the CS Lead (`staff_directory.json`; HUMAN_HANDOFF goes to `management`) and sets `ESCALATED`; (3) sends one "ETA reached, is it ready?" email to Stock per order.
+- **No spam, no doubles:** each action is claimed with `UPDATE … WHERE status='WAITING_INTERNAL' AND reminder_count=<seen>` in its own **short-lived WAL transaction**, and the email is sent inside that same transaction. Three monitors on separate engines ticking at the same instant sent exactly one reminder. Escalated rows are never selected again (19 later ticks → still 1 escalation).
+- Demo windows from `handoff_rules.yaml` (QUOTE_APPROVAL 25 s, ORDER/TECH 30 s, HANDOFF 20 s) when `DEMO_FAST_SLA=true`. Real windows pause outside Beirut business hours.
+- Staff replies after an escalation are still applied (the action returns to normal tracking or resolves).
+- **Lifecycle for Streamlit:** `SlaScheduler(monitor).start()/.stop()` (idempotent; APScheduler `BackgroundScheduler`, `coalesce`, `max_instances=1`, first tick immediately, a failing tick is logged and the job keeps running), `get_or_start_scheduler(key, factory)` (one scheduler per DB per process, safe across Streamlit reruns), `stop_all_schedulers()` (also at exit). UI helpers: `sla_dashboard()` (live countdown rows), `client_notifications()`, `mark_delivered()`.
+- APScheduler 3.11.3 starts and stops cleanly under Windows Smart App Control via `python -m pytest`; the lifecycle tests run a real background scheduler.
+
+### 10.5 Try it (CLI, offline)
+```powershell
+.venv\Scripts\python.exe -m agents.cli --mock
+CLIENT> price for 1 Dell PowerEdge R250 server, urgent
+CLIENT> /sla                                   # -> #1 QUOTE_APPROVAL WAITING_INTERNAL pricing_manager 24s ... THR-PRICING-xxxx
+CLIENT> /reply THR-PRICING-xxxx pm APPROVED unit price USD 1,890, valid 72h
+CLIENT> confirm Q-2026-1005                    # Course verifies the signed PM quote -> draft order -> Stock email
+CLIENT> /reply THR-ORDER-yyyy stock READY for pickup
+CLIENT> /tick  /inbox  /emails
+```
+
+### 10.6 Tests (433 offline, 0 warnings)
+`test_email_bus.py` (12: restart survival, PII redaction in both buses, vault tokens, company allowlist, unmask-role rule, dedupe, exactly-once claim, email ↔ action links, **atomic rollback**, no raw PII after real conversations) · `test_staff_replies.py` (32 parser cases in EN/FR/Arabizi, quoted-history immunity, internal-note stripping) · `test_wakeups.py` (21 end-to-end: PM quote in the client's language → confirm → order; validity cap; double reply; re-delivery; **4-thread concurrency**; Procurement ETA without price; unauthorized senders; decline; kit SKU; Stock/Sales state machine; cancelled order; technician notes stripped, RMA, closed ticket; CS Lead unlock + relay; unknown thread; poison message) · `test_state_tracker.py` (19: demo window, 2 reminders → 1 escalation → no spam, management escalation, reply after escalation, **3 concurrent monitors**, ETA check, inbound via tick, Beirut hours, real-SLA pause, dashboard helpers, APScheduler lifecycle/registry/failing tick).
+
+Test-isolation fix: the session-wide offline RAG fixture now uses its own persistent Chroma client in a pytest temp dir. Every `ephemeral=True` store shares Chroma's single in-process system, and the collection create/delete churn in `test_rag_engine.py` intermittently corrupted the long-lived collection (`InternalError: Error finding id`). The failure showed up once later test files started using it. Runtime code is unaffected (one persistent store).
+
+## 11. Build log
 
 | Step | Status | What was done |
 |---|---|---|
@@ -270,9 +363,10 @@ InboundMessage (channel adapter: CLI now; Streamlit / WhatsApp / Gmail later)
 | **Phase 2 — Config, static RAG docs, transcripts, `rag_engine`** | ✅ Done | `config/staff_directory.json`, `config/handoff_rules.yaml`, `core/config.py`; owner-drafted RAG docs completed (placeholders filled, Aramex out-of-reach rule, no live data); 13 synthetic transcripts + `manifest.json`; `core/rag_engine.py` (fail-closed scoping, live-data leak guard, local ONNX embeddings); Smart App Control notes; seeded hot quote aligned to 7-day validity; **137 tests passing**. |
 | **Phase 2 follow-ups** | ✅ Done | BoB Finance re-added and re-indexed; stray parent `.pytest_cache` removed; `rag_local` / `live` markers registered with `--strict-markers`; `core.rag_engine` public API documented. |
 | **Phase 3 — Agents, LLM adapter, LangGraph** | ✅ Done | `agents/` (schemas, language, llm, tools, i18n, deps, atlas, bridge, course, dock, graph, cli, live_smoke), `core/email_bus.py`, company-contact allowlist and firewall fix in `core/security.py`; **323 tests passing, 0 warnings**; live Gemini verified (4/4 live tests). |
-| Phase 4 — Email bus + SLA tracker | ⏳ Next (awaiting approval) | |
-| Phase 5 — Miner, eval gate, Streamlit UI | ⬜ | |
+| **Pre-Phase 4 — Live Gemini resilience** | ✅ Done | Diagnosed `RemoteProtocolError` (transport drop; model IDs valid; 3.8-flash 503/504 under load); same-model retry with fresh client, model ladder, per-call mock fallback, honest `served_by` provenance in replies and `live_smoke` (`--list-models`); 26 offline resilience tests; live smoke PASS. |
+| **Phase 4 — Email bus + SLA tracker** | ✅ Done | `email_messages` + `client_notifications` tables; `PersistentEmailBus` (atomic with agent transactions, PII guard, dedupe); `agents/staff_replies.py` + `agents/wakeups.py` (PM/Procurement → Bridge signed quotes, Stock/Sales → Course, Technician → Dock, CS Lead → Atlas; exactly-once claims); `core/state_tracker.py` (deterministic `tick_once`, 2 reminders → 1 escalation, ETA checks, APScheduler lifecycle); CLI `/reply /tick /sla /inbox`; **433 tests passing, 0 warnings**. |
+| Phase 5 — Miner, eval gate, Streamlit UI | ⏳ Next (awaiting approval) | |
 
-## 10. Reference documents
+## 12. Reference documents
 - *AI Integration in the Market — Use Case* (Word report): readiness assessment, architecture, handoff matrix, PoC strategy, 6-month roadmap.
 - *CPaaS — Use Case* (slide deck): summary of the above.

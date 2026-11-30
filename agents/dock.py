@@ -199,7 +199,8 @@ class Dock:
             action_type=ActionType.TECH_UPDATE, client_hash=client,
             subject=f"[TICKET] {ticket_id} - {name} S/N {slots['serial']}", body=body,
             payload={"ticket_id": ticket_id, "serial": slots["serial"], "sku": sku, "category": category,
-                     "registry": registry_key},
+                     "registry": registry_key, "session_id": state.get("session_id"), "language": lang.value,
+                     "product": name},
             category=category, now=now, demo_fast=self.d.demo_fast_sla,
         )
         gs.add(Ticket(ticket_id=ticket_id, client_hash=client, serial_number=slots["serial"], sku=sku,

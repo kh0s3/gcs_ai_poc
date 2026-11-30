@@ -228,6 +228,43 @@ T: dict[str, dict[str, str]] = {
         "arabizi": "Akher update men l technician 3al ticket {ticket_id}: {update}",
         "ar": "آخر تحديث من الفني عالتذكرة {ticket_id}: {update}",
     },
+    # ---- Phase 4: asynchronous staff-reply wake-ups
+    "pm_quote_intro": {
+        "en": "Good news: our pricing team approved your quotation.",
+        "fr": "Bonne nouvelle : notre équipe tarifaire a approuvé votre devis.",
+        "arabizi": "Khabar 7elo: l pricing team wefe2o 3al devis taba3ak.",
+        "ar": "خبر حلو: فريق التسعير وافق على عرض السعر تبعك.",
+    },
+    "quote_declined": {
+        "en": "Our pricing team could not issue a standard quote for {product}. A sales representative will contact you here to discuss options.",
+        "fr": "Notre équipe tarifaire ne peut pas émettre de devis standard pour {product}. Un commercial vous contactera ici pour discuter des options.",
+        "arabizi": "L pricing team ma 2deru ya3mlo devis 3adi la {product}. 7ada men l sales ra7 ye7ke ma3ak hon la nshuf l options.",
+        "ar": "فريق التسعير ما قدر يعمل عرض سعر عادي لـ {product}. حدا من المبيعات رح يحكي معك هون لنشوف الخيارات.",
+    },
+    "stock_eta_update": {
+        "en": "Update on your request for {product}: our procurement team expects availability in about {days} days. Your official quote will follow here.",
+        "fr": "Mise à jour pour {product} : notre service achats prévoit une disponibilité d'ici environ {days} jours. Votre devis officiel suivra ici.",
+        "arabizi": "Update 3a talabak la {product}: l procurement team mtwa22e3in ykoun mawjoud ba3d ta2riban {days} iyyem. L devis l rasmi ra7 yeji hon.",
+        "ar": "تحديث على طلبك لـ {product}: فريق المشتريات متوقع يكون متوفر بعد حوالي {days} أيام. العرض الرسمي رح يوصلك هون.",
+    },
+    "order_delayed": {
+        "en": "Update on order {order_id}: our stock team now expects it to be ready by {eta}. We'll confirm here as soon as it's ready.",
+        "fr": "Mise à jour de la commande {order_id} : notre équipe stock prévoit qu'elle sera prête d'ici le {eta}. Nous confirmerons ici dès qu'elle sera prête.",
+        "arabizi": "Update 3al order {order_id}: l stock team mtwa22e3in ykoun jehez la {eta}. Ra7 na3tik khabar hon awwal ma yejhaz.",
+        "ar": "تحديث عالطلبية {order_id}: فريق المخزن متوقع تكون جاهزة بـ {eta}. رح نأكدلك هون أول ما تجهز.",
+    },
+    "order_dispatched": {
+        "en": "Order {order_id} has left our warehouse and is on its way to you.",
+        "fr": "La commande {order_id} a quitté notre entrepôt et est en route.",
+        "arabizi": "L order {order_id} tele3 men l warehouse w 3a tari2o la 3andak.",
+        "ar": "الطلبية {order_id} طلعت من المستودع وعطريقها لعندك.",
+    },
+    "order_delivered": {
+        "en": "Order {order_id} is marked as delivered. Thank you for choosing GCS Computer Pro!",
+        "fr": "La commande {order_id} est marquée comme livrée. Merci d'avoir choisi GCS Computer Pro !",
+        "arabizi": "L order {order_id} wosel. Merci la2annak extart GCS Computer Pro!",
+        "ar": "الطلبية {order_id} وصلت. شكراً لأنك اخترت GCS Computer Pro!",
+    },
 }
 
 

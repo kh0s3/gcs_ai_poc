@@ -99,7 +99,7 @@ class Atlas:
             sess.message_count += 1
             sess.updated_at = self.d.clock()
             if sess.ai_locked:
-                return self._forward_while_locked(state, sess, text, out)
+                return self._forward_while_locked(gs, state, sess, text, out)
 
         # -- triage (LLM) + deterministic safety net -------------------------
         history = [f"{h.get('role')}: {h.get('text')}" for h in state.get("history", [])]
@@ -265,13 +265,14 @@ class Atlas:
         out["actions"] += [f"locked:{reason}", f"email:cs_lead:{action.email_thread_id}"]
         return out
 
-    def _forward_while_locked(self, state, sess: ClientSession, text: str, out: dict) -> dict:
+    def _forward_while_locked(self, gs, state, sess: ClientSession, text: str, out: dict) -> dict:
         thread = state.get("handoff_thread_id")
         if thread:
             cs_lead = self.d.staff.email_for("cs_lead")
             email_on_thread(self.d.bus, thread, [cs_lead], [], f"[HANDOFF] new client message - {sess.client_hash}",
                             f"Client {sess.client_hash} wrote (masked):\n{text}", sess.client_hash,
-                            ActionType.HUMAN_HANDOFF.value)
+                            ActionType.HUMAN_HANDOFF.value, gs=gs, ref_type="handoff", ref_id=sess.session_id,
+                            session_id=sess.session_id)
         out.update({"route": Route.LOCKED_HUMAN.value, "ai_locked": True, "reply": "",
                     "lock_reason": sess.lock_reason, "active_agent": AgentName.HUMAN.value})
         out["actions"].append("locked:forwarded_to_cs_lead")

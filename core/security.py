@@ -315,6 +315,45 @@ class PIIMasker:
         return MaskResult(masked_text=text, entities=entities)
 
 
+class LookupOnlyVault:
+    """Vault stand-in for guards that must never WRITE ``pii_vault`` (e.g. inside another open transaction).
+
+    Known values map to their existing vault token (same token the agents use); unknown values
+    become an opaque ``[PHONE_REDACTED]``-style marker. Read-only, so it is safe under SQLite WAL
+    while an agent transaction holds the write lock.
+    """
+
+    def __init__(self, engine: Optional[Engine] = None):
+        self.engine = engine
+
+    def tokenize(self, value: str, pii_type: PiiType) -> str:
+        if self.engine is not None:
+            digest = pii_digest(value, pii_type)
+            with Session(self.engine) as session:
+                row = session.exec(select(PiiVault).where(PiiVault.value_hash == digest)).first()
+                if row is not None:
+                    return row.token
+        return f"[{pii_type.value}_REDACTED]"
+
+
+class EmailPIIGuard:
+    """Last line of defence before an internal email is persisted: no raw client PII may be stored.
+
+    ``scrub(text)`` returns ``(clean_text, redacted)``. Company contacts (hotline, staff domain)
+    are allowlisted. Emails whose recipients are ALL roles allowed to unmask PII (``cs_lead`` /
+    ``management``) may opt out with ``allow_raw_pii=True``; nobody else can.
+    """
+
+    def __init__(self, engine: Optional[Engine] = None, allowlist: Optional[CompanyContactAllowlist] = None):
+        self._masker = PIIMasker(LookupOnlyVault(engine), allowlist=allowlist)  # type: ignore[arg-type]
+
+    def scrub(self, text: str) -> tuple[str, bool]:
+        if not text:
+            return text, False
+        masked = self._masker.mask(text).masked_text
+        return masked, masked != text
+
+
 # =========================================================================== #
 # 2. Prompt-injection firewall
 # =========================================================================== #

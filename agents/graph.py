@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from langgraph.graph import END, START, StateGraph
 
@@ -31,8 +31,8 @@ from agents.llm import get_llm
 from agents.schemas import AgentReply, GraphState, InboundMessage, Language, Route
 from agents.tools import AgentDB
 from core.config import load_handoff_rules, load_staff_directory
-from core.database import create_db_engine
-from core.email_bus import EmailBus, InMemoryEmailBus
+from core.database import create_db_engine, init_db
+from core.email_bus import EmailBus, PersistentEmailBus
 from core.models import ClientSession, utcnow
 from core.rag_engine import StaticRAG, get_rag
 from core.security import PIIMasker, PIIVault, SlidingWindowRateLimiter
@@ -108,14 +108,35 @@ class GcsAssistant:
     def from_env(cls, *, db_url: Optional[str] = None, rag: Optional[StaticRAG] = None,
                  bus: Optional[EmailBus] = None, checkpoint_db: Optional[str] = None,
                  llm_mode: Optional[str] = None) -> "GcsAssistant":
-        engine = create_db_engine(db_url)
+        engine = init_db(create_db_engine(db_url))  # idempotent: adds Phase-4 tables to an existing DB
         vault = PIIVault(engine)
         deps = AgentDeps(
-            engine=engine, llm=get_llm(llm_mode), rag=rag or get_rag(), bus=bus or InMemoryEmailBus(),
+            engine=engine, llm=get_llm(llm_mode), rag=rag or get_rag(), bus=bus or PersistentEmailBus(engine),
             staff=load_staff_directory(), rules=load_handoff_rules(), vault=vault, masker=PIIMasker(vault),
             limiter=SlidingWindowRateLimiter.from_env(),
         )
         return cls(deps, sqlite_checkpointer(checkpoint_db))
+
+    def post_agent_message(self, session_id: str, agent: str, text: Optional[str],
+                           updater: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None) -> bool:
+        """Append an asynchronous agent message (staff-reply wake-up) to the client's LangGraph thread.
+
+        Keeps the conversation memory consistent: e.g. after a Pricing-Manager quote, "confirm" in the
+        chat resolves ``last_quote_id``. Returns False when the session has no checkpoint yet.
+        """
+        config = {"configurable": {"thread_id": session_id}}
+        snap = self.graph.get_state(config)
+        values = dict(snap.values) if snap and snap.values else {}
+        if not values:
+            return False
+        update: dict[str, Any] = dict(updater(values) if updater else {})
+        if text:
+            history = list(values.get("history") or [])
+            history.append({"role": "assistant", "agent": agent, "text": text[:500]})
+            update["history"] = history[-self.deps.history_turns * 2:]
+        if update:
+            self.graph.update_state(config, update, as_node="finalize")
+        return True
 
     def state(self, session_id: str) -> dict[str, Any]:
         snap = self.graph.get_state({"configurable": {"thread_id": session_id}})

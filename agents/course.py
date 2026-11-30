@@ -155,7 +155,8 @@ class Course:
             action_type=ActionType.ORDER_PREPARATION, client_hash=quote.client_hash,
             subject=f"[ORDER] {order_id} - {name} x{quote.quantity}", body=body,
             payload={"order_id": order_id, "quote_id": quote.quote_id, "sku": quote.sku, "quantity": quote.quantity,
-                     "expected_eta": eta.isoformat(), "in_stock": in_stock},
+                     "expected_eta": eta.isoformat(), "in_stock": in_stock, "session_id": state.get("session_id"),
+                     "language": lang.value, "product": name},
             now=now, demo_fast=self.d.demo_fast_sla,
         )
         quote.status = QuoteStatus.CONVERTED
@@ -192,7 +193,8 @@ class Course:
                                 f"[ORDER] {order.order_id} - ETA reached, is it ready?",
                                 f"Client {order.client_hash} asked for an update; the estimated date has passed. "
                                 "Please confirm on this thread whether the order is ready.",
-                                order.client_hash, ActionType.ORDER_PREPARATION.value)
+                                order.client_hash, ActionType.ORDER_PREPARATION.value, gs=gs,
+                                ref_type="order", ref_id=order.order_id, session_id=state.get("session_id"))
                 extra.append(f"email:stock_eta_check:{order.email_thread_id}")
             msg = t("order_preparing", lang, order_id=order.order_id, eta=_fmt(order.expected_eta))
             return self._reply(lang, msg, actions + [f"order_status:{order.order_id}:{order.status.value}"] + extra)
@@ -219,14 +221,16 @@ class Course:
                 email_on_thread(self.d.bus, order.email_thread_id, [stock], [sales, self.d.staff.email_for("procurement")],
                                 f"[ORDER] {order.order_id} CANCELLED by client",
                                 f"Client {order.client_hash} cancelled order {order.order_id}. Please stop preparation.",
-                                order.client_hash, ActionType.ORDER_PREPARATION.value)
+                                order.client_hash, ActionType.ORDER_PREPARATION.value, gs=gs,
+                                ref_type="order", ref_id=order.order_id, session_id=state.get("session_id"))
             return self._reply(lang, t("order_cancelled", lang, order_id=order.order_id), actions + [f"order_cancelled:{order.order_id}"])
         if order.email_thread_id:
             email_on_thread(self.d.bus, order.email_thread_id, [sales], [stock],
                             f"[ORDER] {order.order_id} - cancellation requested ({order.status.value})",
                             f"Client {order.client_hash} asked to cancel order {order.order_id}, which is already "
                             f"{order.status.value}. Human decision required.", order.client_hash,
-                            ActionType.ORDER_PREPARATION.value)
+                            ActionType.ORDER_PREPARATION.value, gs=gs, ref_type="order", ref_id=order.order_id,
+                            session_id=state.get("session_id"))
         return self._reply(lang, t("order_cancel_needs_human", lang, order_id=order.order_id, status=order.status.value.lower()),
                            actions + [f"cancel_needs_human:{order.order_id}"])
 

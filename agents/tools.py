@@ -24,20 +24,24 @@ from core.models import (
     ActionStatus,
     ActionType,
     AgentName,
+    EmailKind,
     HotModel,
     PendingAction,
     ProductInventory,
     utcnow,
 )
 
+_MAIL = frozenset({"email_messages", "client_notifications"})  # internal threads + async client outbox (Phase 4)
 AGENT_TABLE_ACCESS: dict[str, dict[str, frozenset[str]]] = {
-    "atlas": {"read": frozenset({"sessions"}), "write": frozenset({"sessions", "pending_actions"})},
+    "atlas": {"read": frozenset({"sessions"}), "write": frozenset({"sessions", "pending_actions"}) | _MAIL},
     "bridge": {"read": frozenset({"products_inventory", "hot_models", "quotes"}),
-               "write": frozenset({"quotes", "pending_actions"})},
+               "write": frozenset({"quotes", "pending_actions"}) | _MAIL},
     "course": {"read": frozenset({"quotes", "draft_orders", "products_inventory"}),
-               "write": frozenset({"quotes", "draft_orders", "pending_actions"})},
+               "write": frozenset({"quotes", "draft_orders", "pending_actions"}) | _MAIL},
     "dock": {"read": frozenset({"products_warranty", "tickets", "products_inventory"}),
-             "write": frozenset({"tickets", "pending_actions"})},
+             "write": frozenset({"tickets", "pending_actions"}) | _MAIL},
+    # Background SLA monitor (core/state_tracker.py): only pending actions + internal email.
+    "sla_monitor": {"read": frozenset(), "write": frozenset({"pending_actions", "email_messages"})},
 }
 
 
@@ -245,6 +249,17 @@ def next_id(gs: GuardedSession, model: type[SQLModel], id_field: str, prefix: st
 # --------------------------------------------------------------------------
 # Pending actions + internal email
 # --------------------------------------------------------------------------
+def _ref_of(payload: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    for key, ref_type in (("ticket_id", "ticket"), ("order_id", "order"), ("quote_id", "quote")):
+        if payload.get(key):
+            return ref_type, str(payload[key])
+    if payload.get("sku") or payload.get("item"):
+        return "quote_request", str(payload.get("sku") or payload.get("item"))[:60]
+    if payload.get("session_id"):
+        return "handoff", str(payload["session_id"])[:60]
+    return None, None
+
+
 def open_internal_thread(
     gs: GuardedSession,
     *,
@@ -263,7 +278,10 @@ def open_internal_thread(
     now: Optional[datetime] = None,
     demo_fast: Optional[bool] = None,
 ) -> PendingAction:
-    """Send a simulated internal email and log a WAITING_INTERNAL pending action (SLA from handoff_rules)."""
+    """Log a WAITING_INTERNAL pending action (SLA from handoff_rules) and send its internal email.
+
+    Both rows are written through the agent's open session, so they commit (or roll back) together.
+    """
     now = now or utcnow()
     to, cc = staff.route(action_type, category=category)
     dept = waiting_on_dept or rules.sla[action_type].waiting_on_dept
@@ -272,8 +290,7 @@ def open_internal_thread(
         cc = [a for a in (to + cc) if a != primary]
         to = [primary]
     thread_id = thread_id or new_thread_id(action_type.value)
-    bus.send(InternalEmail(thread_id=thread_id, to=to, cc=cc, subject=subject, body=body,
-                           action_type=action_type.value, client_hash=client_hash, created_at=now))
+    payload = {**payload, "cc": cc}
     action = PendingAction(
         client_hash=client_hash,
         active_agent=agent,
@@ -287,11 +304,23 @@ def open_internal_thread(
     )
     action.set_payload(payload)
     gs.add(action)
-    gs.flush()
+    gs.flush()  # assigns action_id
+    ref_type, ref_id = _ref_of(payload)
+    bus.send(InternalEmail(thread_id=thread_id, to=to, cc=cc, subject=subject, body=body, kind=EmailKind.REQUEST,
+                           action_type=action_type.value, action_id=action.action_id, client_hash=client_hash,
+                           session_id=payload.get("session_id"), ref_type=ref_type, ref_id=ref_id, created_at=now),
+             session=gs)
     return action
 
 
 def email_on_thread(bus: EmailBus, thread_id: str, to: list[str], cc: list[str], subject: str, body: str,
-                    client_hash: str, action_type: Optional[str] = None) -> None:
-    bus.send(InternalEmail(thread_id=thread_id, to=to, cc=cc, subject=subject, body=body,
-                           action_type=action_type, client_hash=client_hash))
+                    client_hash: str, action_type: Optional[str] = None, *, gs: Optional[GuardedSession] = None,
+                    kind: EmailKind = EmailKind.NOTIFICATION, action_id: Optional[int] = None,
+                    session_id: Optional[str] = None, ref_type: Optional[str] = None, ref_id: Optional[str] = None,
+                    in_reply_to: Optional[str] = None, now: Optional[datetime] = None) -> InternalEmail:
+    """Follow-up email on an existing thread (pass ``gs`` when called inside an agent transaction)."""
+    return bus.send(InternalEmail(thread_id=thread_id, to=to, cc=cc, subject=subject, body=body, kind=kind,
+                                  action_type=action_type, action_id=action_id, client_hash=client_hash,
+                                  session_id=session_id, ref_type=ref_type, ref_id=ref_id, in_reply_to=in_reply_to,
+                                  created_at=now or utcnow()),
+                    session=gs)

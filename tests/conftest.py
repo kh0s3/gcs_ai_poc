@@ -86,13 +86,19 @@ NEW_CLIENT = "+961 70 118 204"
 
 
 @pytest.fixture(scope="session")
-def kb():
-    """One in-memory static RAG for the whole run (offline hashing embedder)."""
+def kb(tmp_path_factory):
+    """One static RAG for the whole run (offline hashing embedder).
+
+    Uses its OWN persistent Chroma client in a session temp dir: every ``ephemeral=True`` store shares
+    Chroma's single in-process system, and the create/delete churn in test_rag_engine.py intermittently
+    corrupted this long-lived collection ("InternalError: Error finding id") for later test files.
+    """
     import uuid
 
     from core.rag_engine import HashingEmbedder, StaticRAG
 
-    rag = StaticRAG(embedder=HashingEmbedder(), ephemeral=True, collection_name=f"kb-{uuid.uuid4().hex[:10]}")
+    rag = StaticRAG(persist_dir=tmp_path_factory.mktemp("kb_chroma"), embedder=HashingEmbedder(),
+                    collection_name=f"kb-{uuid.uuid4().hex[:10]}")
     rag.ingest()
     return rag
 
@@ -146,3 +152,56 @@ def say(assistant):
         return target.handle(InboundMessage(sender_id=sender, text=text, session_id=session, display_name=name))
 
     return _say
+
+
+# --------------------------------------------------------------------------
+# Phase 4: persistent email bus + staff-reply wake-ups + SLA monitor
+# --------------------------------------------------------------------------
+STAFF = {
+    "pm": "pricing.manager@gcs-poc.example",
+    "procurement": "procurement@gcs-poc.example",
+    "sales": "sales@gcs-poc.example",
+    "stock": "stock@gcs-poc.example",
+    "cs_lead": "cs.lead@gcs-poc.example",
+    "management": "management@gcs-poc.example",
+    "tech_power": "tech.power@gcs-poc.example",
+    "tech_cctv": "tech.cctv@gcs-poc.example",
+    "tech_laptops": "tech.laptops@gcs-poc.example",
+}
+
+
+@pytest.fixture
+def p4(seeded_db_url, kb):
+    """Phase 4 runtime: GcsAssistant on a PersistentEmailBus + StaffReplyProcessor + SlaMonitor (demo SLA)."""
+    from types import SimpleNamespace
+
+    from agents.deps import AgentDeps
+    from agents.graph import GcsAssistant
+    from agents.llm import get_llm
+    from agents.schemas import InboundMessage
+    from agents.wakeups import StaffReplyProcessor
+    from core.config import load_handoff_rules, load_staff_directory
+    from core.email_bus import PersistentEmailBus
+    from core.security import SlidingWindowRateLimiter
+    from core.state_tracker import SlaMonitor
+
+    eng = create_db_engine(seeded_db_url)
+    vault = PIIVault(eng)
+    bus = PersistentEmailBus(eng)
+    deps = AgentDeps(
+        engine=eng, llm=get_llm("mock"), rag=kb, bus=bus, staff=load_staff_directory(), rules=load_handoff_rules(),
+        vault=vault, masker=PIIMasker(vault), limiter=SlidingWindowRateLimiter(1000, 60), demo_fast_sla=True,
+    )
+    assistant = GcsAssistant(deps)
+    processor = StaffReplyProcessor(deps, assistant)
+    monitor = SlaMonitor.from_deps(deps, processor)
+
+    def say(text: str, sender: str = NEW_CLIENT, session: str | None = None, name: str | None = None):
+        return assistant.handle(InboundMessage(sender_id=sender, text=text, session_id=session, display_name=name))
+
+    def reply(thread_id: str, sender: str, body: str, **kw):
+        return processor.submit_reply(thread_id, sender, body, **kw)
+
+    yield SimpleNamespace(engine=eng, bus=bus, deps=deps, assistant=assistant, processor=processor, monitor=monitor,
+                          say=say, reply=reply, url=seeded_db_url)
+    eng.dispose()

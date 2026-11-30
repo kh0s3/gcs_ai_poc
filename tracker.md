@@ -4,9 +4,9 @@
 > Statuses: `TODO` · `IN_PROGRESS` · `DONE` · `BLOCKED`
 
 ## Current Position
-- **Phase:** Phase 3 — Agents, LLM adapter, LangGraph
-- **State:** Phase 2 follow-ups + Phase 3 complete (**323 passed, 4 live deselected, 0 warnings** via `python -m pytest -q`; live Gemini `python -m pytest -m live` → 4 passed), committed & pushed — **awaiting user approval for Phase 4**
-- **Exact next task:** Phase 4.1 — persistent `EmailBus` (SQLite `email_messages` table or JSONL) + inbound staff-reply handler that wakes the paused agent: PM reply → Bridge issues `QuoteSource.PRICING_MANAGER` signed quote; Stock reply → Course sets `stock_confirmed` / READY_CONFIRMED; Technician reply → Dock sets `last_tech_update` / `rma_authorized`; resolve the `pending_actions` row. Then 4.2 APScheduler SLA nudger using `handoff_rules().sla_window()` / `should_escalate()`.
+- **Phase:** Phase 4 — Persisted email bus, staff-reply wake-ups, APScheduler SLA monitor (+ Part A live Gemini resilience)
+- **State:** Part A + Phase 4 complete (**433 passed, 4 live deselected, 0 warnings** via `python -m pytest -q`; 8-run stress loop clean after the Chroma test-isolation fix; `python -m agents.live_smoke` → PASS), committed & pushed — **awaiting user approval for Phase 5**
+- **Exact next task:** Phase 5.1 — `scripts/02_transcript_miner.py` (mask with `known_names` from WA profile / email From:, fallback sample generation if `data/raw_transcripts/` is empty → golden eval JSONL), then 5.2 `eval_runner.py` (95 % gate), then 5.3 `app.py` using `GcsAssistant.from_env()`, `StaffReplyProcessor`, `get_or_start_scheduler()`, `sla_dashboard()`, `client_notifications()` / `mark_delivered()` (see Phase 4 notes below).
 - **Working-dir rule:** everything runs from inside `gcs_ai_poc/` (`python -m …`); nothing may be written to the parent folder.
 
 ## Environment Facts (verified 2026-11-29, re-checked 2026-11-30)
@@ -25,6 +25,9 @@
 | `.env` (user, 2026-11-30) | real `PII_HASH_SALT`, `QUOTE_SIGNING_KEY`, `LLM_AUTO_FALLBACK_ON_429=true`; user re-ran seed `--reset`, confirmed WAL + counts, 56/56 tests |
 | LangGraph stack | langgraph 1.2.24, langgraph-checkpoint-sqlite 3.1.3, langchain-google-genai 4.5.3, google-genai 3.6.1, pydantic 2.14.4 — **not blocked by SAC** |
 | Gemini (live 2026-11-30) | `gemini-3.5-flash-lite` structured outputs OK; `gemini-3.8-flash` returned transient **503 high demand** → FAQ retries on the fast model |
+| Gemini (live 2026-12-01) | Key lists 2.5-flash/pro/flash-lite, 3.1-flash-lite, 3.5-flash, 3.5-flash-lite, 3.6/3.7/3.8-flash (+ image/omni). `.env` IDs valid — **no change needed**. 3.6–3.8-flash congested (503 / 504 DEADLINE_EXCEEDED); 3.5-flash-lite ~0.5 s; 3.5-flash OK but slow. Optional: `LLM_TIMEOUT_SECONDS=15` to cap FAQ latency |
+| APScheduler | 3.11.3 — BackgroundScheduler starts/stops cleanly under SAC (`python -m pytest`, real scheduler lifecycle tests) |
+| tzdata | `zoneinfo.ZoneInfo("Asia/Beirut")` available in `.venv` (business-hours SLA pause) |
 | VS Code workspace | was opened on the **parent** folder → Test Explorer created a stray parent `.pytest_cache/` (removed). Recommend opening `gcs_ai_poc/` as the workspace folder |
 
 ---
@@ -110,14 +113,24 @@
 | A.4 | `agents/live_smoke.py` | DONE | prints `served_by=<model>` per check and `[FALLBACK from … failed: …]`; `--list-models`; continues after a transient failure; mock never used |
 | A.5 | Tests `tests/test_llm_resilience.py` | DONE | **RemoteProtocolError** retry w/ fresh client, wrapped-cause detection, status matrix, 404→fast w/o retry, timeout/504 skip, 429 not retried, ladder exhausted notes, end-to-end agent turn survives drops; `test_llm.py` 503 test updated (1 same-model retry) |
 | A.6 | Verify | DONE | `python -m pytest -q` → 349 passed, 0 warnings; `python -m agents.live_smoke` → PASS (triage on 3.5-flash-lite; FAQ fell back 3.8-flash 504 → 3.5-flash-lite) |
+| A.7 | 504 handling + `--list-models` GC bug | DONE | 504/DEADLINE_EXCEEDED treated like a timeout (no same-model retry: halved worst-case FAQ wait 59 s → 31 s); keep a reference to the genai client while paginating models |
+| A.8 | Commit | DONE | `98bf52b` (not pushed separately; pushed with Phase 4) |
 
 ## Phase 4 — Email bus + SLA tracker
-| # | Task | Status |
-|---|---|---|
-| 4.1 | Persistent `EmailBus` + inbound staff-reply handler waking Bridge / Course / Dock (interface + in-memory bus already in `core/email_bus.py`) | IN_PROGRESS |
-| 4.2 | `core/state_tracker.py` + APScheduler | TODO |
-| 4.3 | Async wake-up tests (fast SLA) | TODO |
-| 4.4 | README/tracker, commit, push | TODO |
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| 4.1 | New tables | DONE | `core/models.py`: `EmailMessage` (`email_messages`: thread/direction/kind/sender/to/cc/subject/body, FK `action_id`, `session_id`, `ref_type/ref_id`, `in_reply_to`, `content_hash`, `pii_redacted`, `processed_at`, `processing_result`), `ClientNotification` (`client_notifications`, UNIQUE `source_message_id`), `EmailKind` enum; `ALL_TABLES` = 11. `GcsAssistant.from_env()` runs idempotent `init_db()` so the existing `data/gcs_poc.db` gains the tables without re-seeding |
+| 4.2 | `core/security.py` PII guard | DONE | `LookupOnlyVault` (read-only token lookup → else `[PHONE_REDACTED]`), `EmailPIIGuard.scrub()`; never writes `pii_vault` (safe inside agent transactions) |
+| 4.3 | `core/email_bus.py` | DONE | `InternalEmail` extended; `EmailBus` contract (`send(email, session=)`, `receive`, `get`, `all`, `thread(s)`, `inbox_for`, `unprocessed_inbound`, `claim`, `set_result`); `PersistentEmailBus(engine)` (runtime default) + `InMemoryEmailBus`; PII guard with `allow_raw_pii` only for all-`cs_lead`/`management` recipients; dedupe by message_id + `content_hash` (quoted history ignored) |
+| 4.4 | `agents/tools.py` + agents | DONE | `open_internal_thread` creates the action first (flush → `action_id`) then sends the email **through the agent session** (atomic); `email_on_thread(..., gs=, kind=, ref…)`; `email_messages` + `client_notifications` added to every agent's write set; new `sla_monitor` boundary. Payloads now carry `session_id`, `language`, `cc` (Bridge/Course/Dock/Atlas); Atlas forward-while-locked + Course ETA/cancel emails pass `gs` |
+| 4.5 | `agents/staff_replies.py` | DONE | Deterministic parsers (no LLM): quoted-history/sign-off stripping; pricing (unit/total/validity incl. FR `validité`, ETA, SKU, decline), stock (ready / delayed incl. "ready in N days" / dispatched / delivered), tech (STATUS tag, RMA approved/denied, resolved, ETA, diagnosis, `CLIENT:` section, `INTERNAL:` lines/blocks, confidential + staff-email scrub) |
+| 4.6 | `agents/wakeups.py` | DONE | `StaffReplyProcessor.submit_reply / process / process_pending`; claim-first single transaction per reply; sender authorization; Bridge (signed PM quote ≤ 336 h, decline, procurement ETA → hand to PM, needs_input sku/price/qty), Course (stock-only READY, sales dispatch only after stock, delay → new ETA, order state machine idempotency, cancelled → ignored), Dock (assigned tech only, notes stripped, final vs ongoing), Atlas (ack / UNLOCK / CLIENT relay); system replies on thread; poison messages closed as `error:*`; `GcsAssistant.post_agent_message()` mirrors into LangGraph (Bridge: `last_quote_id`, pending list cleaned) |
+| 4.7 | `core/state_tracker.py` | DONE | `SlaMonitor.tick_once(now)` (inbound hook, reminders ≤ 2 then one escalation → cs_lead / management for handoffs, ETA "is it ready?" once, Beirut business-hours pause for real SLA), claim-by-conditional-UPDATE per action in short WAL transactions; `SlaScheduler` start/stop (APScheduler), `get_or_start_scheduler`, `stop_all_schedulers` (atexit), `sla_dashboard`, `client_notifications`, `mark_delivered` |
+| 4.8 | CLI | DONE | `/sla`, `/reply <THREAD> <pm|procurement|sales|stock|cs_lead|tech|email> <text>`, `/tick`, `/inbox`; `/emails` shows direction/kind/result; new-email diff by message_id |
+| 4.9 | Tests | DONE | `test_email_bus.py` (12), `test_staff_replies.py` (32), `test_wakeups.py` (21), `test_state_tracker.py` (19) → **433 passed, 0 warnings** |
+| 4.10 | Flaky test fix | DONE | `InternalError: Error finding id` (Chroma) in later test files: all `ephemeral=True` stores share one in-process Chroma system and `test_rag_engine.py` churn corrupted the session `kb`. `kb` now uses its own persistent client under pytest's temp dir. Before: 2 failures in 5 runs; after: 8/8 clean |
+| 4.11 | E2E smoke on a copy of the real DB | DONE | scratchpad copy + SqliteSaver: request → 2 reminders → CS Lead escalation → PM reply → `Q-2026-1005` → client notification; CLI `/reply ... tech` updates ticket |
+| 4.12 | README §9–§11, tracker, `.env.example`, commit, push | DONE | see Commit Log |
 
 ## Phase 5 — Miner, eval gate, Streamlit UI
 | # | Task | Status |
@@ -143,7 +156,12 @@
 11. If `EMBEDDING_PROVIDER` changes, rebuild: `python -m core.rag_engine --reset` (mismatch raises `EmbeddingMismatchError`).
 12. **Phase 4 contract:** agents already write `pending_actions` with `email_thread_id`, `waiting_on_dept`, demo SLA deadlines; Course only says "ready" when `draft_orders.stock_confirmed` is True; Dock only relays `tickets.last_tech_update`; Bridge Track-B payload has `sku/item/quantity/urgency/reasons/session_id` for issuing the PM-approved quote (`QuoteSource.PRICING_MANAGER`, validity ≤ 336 h). The reply handler must post the client message into the same LangGraph thread (session_id is in the payload).
 13. `InMemoryEmailBus` lives only for one process; the CLI shows emails per run. Phase 4 persistence is needed for Streamlit + scheduler to share threads.
-14. Gemini quirk: these 3.x models ignore `temperature` (langchain warns; warning filtered in `GeminiLLM`). `gemini-3.8-flash` may return 503 under load — handled by fast-model retry, then per-call mock fallback.
+14. Gemini quirk: these 3.x models ignore `temperature` (langchain warns; warning filtered in `GeminiLLM`). `gemini-3.8-flash` may return 503/504 under load — handled by the Part A ladder (same-model retry → other model → per-call mock).
+15. ~~#13 InMemoryEmailBus per process~~ — RESOLVED in Phase 4 (`PersistentEmailBus` is the runtime default).
+16. **Phase 5 UI contract:** build one `GcsAssistant.from_env()` + `StaffReplyProcessor(deps, assistant)` per process (`st.cache_resource`), start the monitor with `get_or_start_scheduler(DATABASE_URL, lambda: SlaMonitor.from_deps(deps, processor))`; staff reply buttons call `processor.submit_reply(thread, sender_email, body)`; client column polls `client_notifications(engine, session_id=..., undelivered_only=True)` then `mark_delivered`; SLA table = `sla_dashboard(engine)`; inbox = `bus.threads()` / `bus.inbox_for(addr)`.
+17. Seeded tickets/orders (Phase 1 seed) have no `pending_actions` row and no `session_id`; staff replies on them return `no_action`. Wake-ups apply to actions created by agents from Phase 4 on.
+18. Staff-reply parsing is deterministic (regex, EN/FR/some Arabizi). The Phase 5 1-click buttons should send the canonical templates (e.g. `APPROVED unit price USD 1450, valid 72h`, `READY for pickup`, `STATUS: IN_REPAIR\nCLIENT: ...\nINTERNAL: ...`). An optional Gemini parser can be added later behind the same `PricingDecision`/`StockDecision`/`TechDecision` types.
+19. Bodies of inbound staff emails pass through the PII guard: a staff member pasting a client's raw phone number into a reply sees it stored as `[PHONE_REDACTED]` (or the existing vault token).
 
 ## Commit Log
 | Commit | Phase | Summary |

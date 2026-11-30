@@ -260,6 +260,68 @@ class PendingAction(SQLModel, table=True):
         self.payload_json = json.dumps(payload, default=str, ensure_ascii=False)
 
 
+class EmailKind(str, Enum):
+    REQUEST = "REQUEST"              # agent opens a thread (quote / order / ticket / handoff)
+    NOTIFICATION = "NOTIFICATION"    # agent follow-up on a thread (cancel, ETA check, forwarded client msg)
+    REMINDER = "REMINDER"            # SLA monitor nudge
+    ESCALATION = "ESCALATION"        # SLA monitor -> CS Lead / management after max reminders
+    STAFF_REPLY = "STAFF_REPLY"      # inbound reply from a staff member (wakes an agent)
+    SYSTEM_REPLY = "SYSTEM_REPLY"    # agent's automatic answer to a staff reply (ack / "need SKU" ...)
+
+
+class EmailMessage(SQLModel, table=True):
+    """Persisted internal email (Phase 4). Outbound AI->staff and inbound staff->AI on shared threads.
+
+    Bodies are PII-guarded before they are stored: only masked client tokens may appear
+    (``pii_redacted`` records that the guard had to redact something).
+    """
+
+    __tablename__ = "email_messages"
+
+    message_id: str = Field(primary_key=True, max_length=120)
+    thread_id: str = Field(index=True, max_length=40)
+    direction: str = Field(index=True, max_length=10)  # outbound | inbound
+    kind: EmailKind = Field(default=EmailKind.REQUEST, index=True)
+    sender: str
+    to_json: str = Field(default="[]")
+    cc_json: str = Field(default="[]")
+    subject: str
+    body: str
+    action_type: Optional[str] = Field(default=None, max_length=30)
+    action_id: Optional[int] = Field(default=None, foreign_key="pending_actions.action_id", index=True)
+    client_hash: Optional[str] = Field(default=None, index=True, max_length=40)
+    session_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    ref_type: Optional[str] = Field(default=None, max_length=20)  # quote_request | quote | order | ticket | handoff
+    ref_id: Optional[str] = Field(default=None, index=True, max_length=60)
+    in_reply_to: Optional[str] = Field(default=None, max_length=120)
+    content_hash: Optional[str] = Field(default=None, index=True, max_length=64)  # inbound de-duplication
+    pii_redacted: bool = Field(default=False)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    processed_at: Optional[datetime] = None          # inbound only: claimed/processed by a wake-up
+    processing_result: Optional[str] = None          # e.g. quote_issued:Q-2026-1005 | ignored:action_resolved
+
+
+class ClientNotification(SQLModel, table=True):
+    """Client-facing message produced asynchronously by a staff-reply wake-up (client chat outbox).
+
+    ``source_message_id`` is UNIQUE: one staff email can never notify the client twice.
+    """
+
+    __tablename__ = "client_notifications"
+
+    notification_id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    client_hash: str = Field(index=True, max_length=40)
+    agent: AgentName
+    language: str = Field(default="en", max_length=10)
+    text: str
+    kind: str = Field(max_length=40)  # quote_issued | quote_declined | eta_update | order_ready | ticket_update ...
+    action_id: Optional[int] = Field(default=None, foreign_key="pending_actions.action_id")
+    source_message_id: str = Field(unique=True, max_length=120)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    delivered_at: Optional[datetime] = None
+
+
 ALL_TABLES = [
     "pii_vault",
     "sessions",
@@ -270,4 +332,6 @@ ALL_TABLES = [
     "draft_orders",
     "tickets",
     "pending_actions",
+    "email_messages",
+    "client_notifications",
 ]

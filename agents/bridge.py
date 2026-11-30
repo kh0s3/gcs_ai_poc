@@ -201,7 +201,8 @@ class Bridge:
             action_type=ActionType.QUOTE_APPROVAL, client_hash=state["client_hash"],
             subject=f"[QUOTE] {label} x{qty or '?'} - {state['client_hash']}", body=body,
             payload={"sku": product.sku if product else None, "item": label, "quantity": qty,
-                     "urgency": slots.get("urgency"), "reasons": reasons, "session_id": state.get("session_id")},
+                     "urgency": slots.get("urgency"), "reasons": reasons, "session_id": state.get("session_id"),
+                     "language": lang.value, "category": product.category if product else slots.get("category")},
             waiting_on_dept=dept, now=self.d.clock(), demo_fast=self.d.demo_fast_sla,
         )
         pending.append({"key": key, "thread": action.email_thread_id})
