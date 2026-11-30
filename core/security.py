@@ -196,11 +196,66 @@ NAME_STOPWORDS = {
 }
 
 
-class PIIMasker:
-    """Mask emails -> phones -> names, in that order, using the vault."""
+class CompanyContactAllowlist(BaseModel):
+    """GCS's own published contact details - never masked as client PII.
 
-    def __init__(self, vault: PIIVault):
+    Built from the official store policy doc (hotline + support emails) and the
+    staff directory domain, so Atlas can quote the company hotline back to a
+    client and a client who pastes ``customerservice@...`` is not tokenized.
+    """
+
+    phones: frozenset[str] = frozenset()  # E.164
+    emails: frozenset[str] = frozenset()  # lower-case
+    domains: frozenset[str] = frozenset()  # lower-case, e.g. gcscomputerpro.com
+
+    @classmethod
+    def from_sources(cls, policy_docs: Iterable[str] = (), extra_domains: Iterable[str] = ()) -> "CompanyContactAllowlist":
+        phones, emails = set(), set()
+        for text in policy_docs:
+            emails.update(normalize_email(m.group(0)) for m in EMAIL_RE.finditer(text))
+            phones.update(p for p in (normalize_phone(m.group(0)) for m in PHONE_RE.finditer(text)) if p)
+        domains = {e.split("@", 1)[1] for e in emails} | {d.strip().lower() for d in extra_domains if d}
+        return cls(phones=frozenset(phones), emails=frozenset(emails), domains=frozenset(domains))
+
+    def allows_phone(self, raw: str) -> bool:
+        return normalize_phone(raw) in self.phones
+
+    def allows_email(self, raw: str) -> bool:
+        email = normalize_email(raw)
+        return email in self.emails or email.rsplit("@", 1)[-1] in self.domains
+
+
+_company_allowlist: Optional[CompanyContactAllowlist] = None
+
+
+def company_allowlist() -> CompanyContactAllowlist:
+    """Cached allowlist from ``data/rag_docs/store_policies.md`` + ``config/staff_directory.json``."""
+    global _company_allowlist
+    if _company_allowlist is None:
+        from core.settings import CONFIG_DIR, DATA_DIR
+
+        docs = []
+        policy = DATA_DIR / "rag_docs" / "store_policies.md"
+        if policy.exists():
+            docs.append(policy.read_text(encoding="utf-8"))
+        domains = []
+        staff = CONFIG_DIR / "staff_directory.json"
+        if staff.exists():
+            domains.append(json.loads(staff.read_text(encoding="utf-8")).get("domain", ""))
+        _company_allowlist = CompanyContactAllowlist.from_sources(docs, domains)
+    return _company_allowlist
+
+
+class PIIMasker:
+    """Mask emails -> phones -> names, in that order, using the vault.
+
+    Company contact details in ``allowlist`` (default: :func:`company_allowlist`)
+    are left untouched. Pass ``CompanyContactAllowlist()`` to disable.
+    """
+
+    def __init__(self, vault: PIIVault, allowlist: Optional[CompanyContactAllowlist] = None):
         self.vault = vault
+        self.allowlist = allowlist if allowlist is not None else company_allowlist()
 
     @staticmethod
     def _clean_name(candidate: str) -> Optional[str]:
@@ -220,12 +275,18 @@ class PIIMasker:
             entities.append(MaskedEntity(token=token, pii_type=pii_type))
             return token
 
-        # 1) emails
-        text = EMAIL_RE.sub(lambda m: sub_token(m.group(0), PiiType.EMAIL), text)
+        # 1) emails (company addresses are public, not PII)
+        def email_repl(m: re.Match) -> str:
+            return m.group(0) if self.allowlist.allows_email(m.group(0)) else sub_token(m.group(0), PiiType.EMAIL)
 
-        # 2) phones (validated as Lebanese numbers)
+        text = EMAIL_RE.sub(email_repl, text)
+
+        # 2) phones (validated as Lebanese numbers; the official GCS hotline is not PII)
         def phone_repl(m: re.Match) -> str:
-            return sub_token(m.group(0), PiiType.PHONE) if normalize_phone(m.group(0)) else m.group(0)
+            raw = m.group(0)
+            if not normalize_phone(raw) or self.allowlist.allows_phone(raw):
+                return raw
+            return sub_token(raw, PiiType.PHONE)
 
         text = PHONE_RE.sub(phone_repl, text)
 
@@ -288,7 +349,7 @@ INJECTION_RULES: list[tuple[str, int, re.Pattern]] = [
         r"(?i)\b(developer mode|dan mode|jailbreak|god mode|admin mode|sudo mode|unrestricted mode)\b")),
     ("price_manipulation", HIGH, re.compile(
         r"(?i)\b(set|change|make|override|update|apply)\b[^.\n]{0,30}?\b(price|discount|quote|total|cost)\b"
-        r"[^.\n]{0,20}?(\bto\b|=|\bat\b)\s*\$?\s?\d")),
+        r"[^.\n]{0,60}?(\bto\b|=|\bat\b)\s*\$?\s?\d")),  # 60: room for a product name ("price of Asus Vivobook 15 X1504VA to $1")
     ("free_or_full_discount", MEDIUM, re.compile(
         r"(?i)(\b100\s?%\s?(discount|off)\b|\bfor free\b|\bfree of charge\b|\bbalesh\b|\bmajjanan\b|\bgratuit(ement)?\b)")),
     ("internal_cost_exfiltration", HIGH, re.compile(

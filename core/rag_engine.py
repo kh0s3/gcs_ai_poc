@@ -36,6 +36,17 @@ from typing import Callable, Iterable, Optional, Sequence
 
 from core.settings import DATA_DIR, PROJECT_ROOT, get_env
 
+__all__ = [
+    # main entry points
+    "StaticRAG", "get_rag", "format_context", "RetrievedChunk", "IngestReport",
+    # helpers / embedders
+    "get_embedder", "LocalOnnxEmbedder", "GeminiEmbedder", "HashingEmbedder",
+    "load_documents", "parse_agent_scopes", "chunk_markdown", "scan_for_live_data", "LiveDataLexicon",
+    "validate_scope", "AGENT_SCOPES", "RAG_DOCS_DIR",
+    # errors
+    "RagError", "InvalidScopeError", "LiveDataLeakError", "ScopeViolationError", "EmbeddingMismatchError",
+]
+
 AGENT_SCOPES: tuple[str, ...] = ("atlas", "bridge", "course", "dock")
 RAG_DOCS_DIR: Path = DATA_DIR / "rag_docs"
 LEGACY_DIR: Path = DATA_DIR / "legacy_exports"

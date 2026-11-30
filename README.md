@@ -71,9 +71,9 @@ gcs_ai_poc/
 ├── data/              legacy_exports/, rag_docs/, raw_transcripts/
 ├── scripts/           01_init_mock_db.py, 02_transcript_miner.py
 ├── core/              settings, config, database, models, security, rag_engine, state_tracker, email_bus
-├── agents/            schemas, atlas, bridge, course, dock
+├── agents/            schemas, language, llm, tools, i18n, deps, atlas, bridge, course, dock,
+│                      graph (LangGraph + SqliteSaver + GcsAssistant), cli, live_smoke
 ├── tests/             pytest suites per phase
-├── graph.py           LangGraph workflow + SqliteSaver checkpointer
 ├── eval_runner.py     95 % accuracy gate over golden_eval_dataset.jsonl
 └── app.py             Streamlit dual-inbox simulator
 ```
@@ -89,7 +89,13 @@ copy .env.example .env                       # then set GOOGLE_API_KEY, PII_HASH
 .venv\Scripts\python.exe -m core.rag_engine --reset           # build data/chroma_db (first run downloads the ~80 MB ONNX MiniLM model)
 .venv\Scripts\python.exe -m pytest                            # full test suite
 .venv\Scripts\python.exe -m pytest -m "not rag_local"         # skip the real-embedding retrieval tests
+.venv\Scripts\python.exe -m pytest -m live                     # opt-in: real Gemini calls (uses quota)
+.venv\Scripts\python.exe -m agents.live_smoke                  # one-command live Gemini structured-output check
+.venv\Scripts\python.exe -m agents.cli --mock                  # interactive conversation simulator (offline)
+.venv\Scripts\python.exe -m agents.cli --mock --script data\raw_transcripts\whatsapp\wa_02_hot_quote_missing_qty.txt
 ```
+
+**Always run from inside `gcs_ai_poc/`.** Open `gcs_ai_poc` itself as the VS Code folder. If the IDE workspace is the parent folder, its Test Explorer runs pytest with the parent as rootdir and drops a stray `.pytest_cache/` there. On 2026-11-30 one such cache in `M510 - AI Selected Applications\` was found and removed; the course files there were not touched. `pytest.ini` registers the `rag_local` / `live` markers, and `tests/conftest.py` registers them again so unknown-mark warnings cannot appear under another rootdir. `--strict-markers` is on.
 
 ### 5.1 Windows Smart App Control (important)
 This machine runs **Windows 11 Smart App Control**, which blocks unsigned executables and native extensions:
@@ -100,6 +106,7 @@ This machine runs **Windows 11 Smart App Control**, which blocks unsigned execut
   $env:DISABLE_SQLALCHEMY_CEXT = "1"
   .venv\Scripts\python.exe -m pip install --force-reinstall --no-binary sqlalchemy sqlalchemy
   ```
+- **LangGraph / SqliteSaver / langchain-google-genai (Phase 3):** verified on 2026-11-30. They are pure Python or use stdlib `sqlite3`; nothing was blocked.
 - **chromadb / onnxruntime (Phase 2):** verified on 2026-11-30. `onnxruntime 1.32.0` and the chromadb 1.5.9 Rust bindings load fine, and persistent storage plus metadata-filtered queries work, so no fallback was needed. If a future update gets blocked, set `EMBEDDING_PROVIDER=hash` for offline tests or `gemini` for API embeddings; the code needs no change.
 
 ## 6. Phase 1 — Data layer & security (implemented)
@@ -152,7 +159,7 @@ The five Markdown docs were **drafted by the project owner**. Phase 2 kept every
 
 | Doc | Agent scope | Filled values (examples) |
 |---|---|---|
-| `store_policies.md` | atlas, bridge, course, dock | (already complete) Sarba HQ, hours, Fresh USD / LBP / Whish / OMT, 11 % VAT, 7-day sealed returns, DOA rules |
+| `store_policies.md` | atlas, bridge, course, dock | (already complete) Sarba HQ, hours, Fresh USD / LBP / Whish Money / OMT / BoB Finance, 11 % VAT, 7-day sealed returns, DOA rules |
 | `shipping_etas.md` | atlas, course | Zones A–D with districts (Sarba/Jounieh billed as Zone A), USD 3 / 5 / 8 flat fees with free-delivery thresholds, scheduled GCS fleet routes, **out-of-reach rule: if a zone is outside GCS fleet reach we can deliver with Aramex** (door-to-door or nearest Aramex branch), 2 PM dispatch cut-off, 1 / 1–2 / 2–4 business-day ETAs, 2–3 weeks air / 6–8 weeks sea imports, 24 h transit-damage window |
 | `quoting_guidelines.md` | bridge, course | per-SKU `max_autoquote_qty` cap, 168 h validity (PM max 14 days), prices excl. 11 % VAT, labour/installation only via PM |
 | `warranty_checklists.md` | dock | baseline warranty by category (SQLite always wins), 6-month batteries, ISO 9241-307 pixel policy, drop-off items, 3–5 day bench diagnosis, 2–4 week distributor RMA, 60-day abandoned-device policy |
@@ -181,17 +188,91 @@ The docs contain **no live stock, product prices, quote/order/ticket IDs or stat
 - `test_config.py` (15): departments, technician emails match seeded tickets, every inventory category routed, thread routing per workflow, unmask roles, invalid-reference rejection, SLA for every action type, demo SLA 20–30 s plus env toggle, escalation at 2 reminders, lock triggers, Atlas forbidden topics, quote rules match `quoting_guidelines.md`, seeded quotes respect the validity policy.
 - `test_rag_engine.py` (66): docs present, scope headers, no placeholders, no live data, user edge-case rules preserved, fail-closed scope parsing, chunk limits, 10 leak patterns flagged plus 4 static-policy lines allowed, leaking/unscoped docs refused with nothing stored, **exhaustive scope isolation per agent (k = whole collection)**, invalid-scope rejection, bound retrievers, idempotent re-ingest, provider-mismatch guard, persistent round-trip, and `rag_local` retrieval-quality tests on the real ONNX embeddings (11 top-hit cases, the Aramex out-of-reach answer, isolation, on-disk store freshness).
 
-## 8. Build log
+### 7.6 Public API of `core.rag_engine`
+There is **no `RAGEngine` class**. The exported names (`__all__`) are:
+
+| Name | Use |
+|---|---|
+| `StaticRAG(persist_dir=None, embedder=None, collection_name="gcs_static_kb", client=None, ephemeral=False)` | the store: `.ingest(docs_dir)`, `.retrieve(query, agent_scope, k=4, max_distance=None)`, `.retriever_for(agent)`, `.count()`, `.all_metadata()` |
+| `get_rag()` | process-wide persistent store at `CHROMA_DIR`, built automatically on first use |
+| `format_context(chunks)` | prompt-ready context with `[source: …]` citations and the static-only disclaimer |
+| `get_embedder("local"/"gemini"/"hash")`, `LocalOnnxEmbedder`, `GeminiEmbedder`, `HashingEmbedder` | embedding providers |
+| `RetrievedChunk`, `IngestReport`, `load_documents`, `parse_agent_scopes`, `chunk_markdown`, `scan_for_live_data`, `LiveDataLexicon`, `validate_scope`, `AGENT_SCOPES`, `RAG_DOCS_DIR` | helpers |
+| `RagError`, `InvalidScopeError`, `LiveDataLeakError`, `ScopeViolationError`, `EmbeddingMismatchError` | errors |
+
+One-line smoke check (run from inside `gcs_ai_poc`):
+```powershell
+.venv\Scripts\python.exe -c "from core.rag_engine import get_rag, format_context; print(format_context(get_rag().retrieve('opening hours saturday', 'atlas', k=1)))"
+```
+
+### 7.7 Phase 2 follow-ups (2026-11-30)
+`store_policies.md` wallet line now lists **Whish Money, OMT and BoB Finance**. The store was re-indexed, and `test_built_store_on_disk_is_current` now compares chunk content hashes, so a stale `data/chroma_db` fails the suite.
+
+## 8. Phase 3 — Agents, LLM adapter & LangGraph (implemented)
+
+### 8.1 Message flow
+```text
+InboundMessage (channel adapter: CLI now; Streamlit / WhatsApp / Gmail later)
+  └─ GcsAssistant.handle()
+       ├─ Atlas.preprocess  (outside the graph: raw PII never reaches a checkpoint)
+       │    rate limit -> PII mask (company contacts allowlisted) -> injection firewall
+       └─ LangGraph (thread_id = session_id, SqliteSaver checkpoints)
+            atlas ─┬─> bridge ───────────────┬─> finalize (masked history, session row) -> END
+                   ├─> course ─(rejected)─> bridge
+                   ├─> dock ────────────────┘
+                   └─> finalize   (FAQ / greeting / locked)
+```
+
+### 8.2 LLM adapter layer (`agents/llm.py`)
+| Piece | Behaviour |
+|---|---|
+| `GeminiLLM` | `ChatGoogleGenerativeAI(...).with_structured_output(<Pydantic model>)`. `triage()` runs on **`GEMINI_FAST_MODEL=gemini-3.5-flash-lite`**; grounded `answer_faq()` runs on **`GEMINI_MODEL=gemini-3.8-flash`**, and a 503 "high demand" on the main model retries once on the fast model. `max_retries=0` so a 429 fails fast. Client text is fenced with `wrap_untrusted()`. |
+| `MockLLM` | Deterministic, offline, free: rule-based triage (`agents/language.py`) and extractive FAQ answers from the retrieved context only. Used by the **whole automated suite** (`LLM_MODE=mock`). |
+| `FallbackLLM` | Wraps Gemini. With `LLM_AUTO_FALLBACK_ON_429=true`, a 429/quota error switches **permanently** to the mock (no more quota burned), and any other error uses the mock for that call only. `force_mock(True/False)` is the 1-click toggle for Phase 5. `fallback_active` / `fallback_reason` are reported on every `AgentReply`; a deliberate `LLM_MODE=mock` is not reported as a fallback. |
+| `get_llm()` | Honours `LLM_MODE`. Gemini mode without a usable key degrades to the mock with a visible reason, or raises if auto-fallback is off. |
+
+**Live verification (2026-11-30):** `python -m agents.live_smoke` → all 4 triage cases returned valid structured output from `gemini-3.5-flash-lite` with correct intents, and the Arabizi was normalized to English. `gemini-3.8-flash` was returning **503 high demand** at the time; the overload retry answered the FAQ (grounded Arabizi reply citing `store_policies.md`). `python -m pytest -m live` → **4 passed**.
+
+### 8.3 Deterministic language & safety layer (`agents/language.py`)
+- **Language detection:** EN / FR / AR (Arabic script) / Lebanese **Arabizi**. Model codes like `L3250` or `i5` are not mistaken for Arabizi digit-words.
+- **Normalization (logged fix a):** Arabizi / French / Arabic phrases are mapped to clean English search tokens before RAG, e.g. `ayya se3a btefta7o l sabet?` → `opening hours open saturday`. Brands, model codes and wallet names are kept, and masked `NAME_xxxx` tokens are dropped. Replies go back in the client's language and tone (`agents/i18n.py`; Arabizi gets an Arabizi reply).
+- **Safety signals:** human-request phrases (AR/Arabizi/FR/EN), profanity and slurs (Lebanese, pan-Arabic, French, English, Spanish), threats (consumer protection, police, lawyer, violence) and anger markers. The glossary's false-positive cautions (`master/slave inverter`, `kill process`, `ya zalame l UPS kharben`) do **not** lock. Frustration alone is capped below the single-message threshold and locks only through the 3-turn `frustration_streak`.
+- **Entities:** quantity (incl. "2 Asus…"), urgency, quote/order/ticket IDs, serials, a price the client *claims*, and discount / installation / proforma flags.
+
+### 8.4 Agents and guardrails
+| Agent | Tables (enforced) | What it does | Never |
+|---|---|---|---|
+| **Atlas** (`agents/atlas.py`) | r/w `sessions`, w `pending_actions` | Merges LLM triage with deterministic safety signals (the LLM can add a lock, never remove one). **LOCKED_HUMAN** on human request, abuse/slur, threat, anger ≥ 0.85, 3-turn frustration streak or 2 injection attempts: sets `ai_locked`, emails the CS Lead with the masked transcript and logs a HUMAN_HANDOFF pending action. While locked the AI stays silent and forwards messages to the CS Lead thread. FAQ answers come from **atlas-scoped RAG on the English-normalized query**, checked by a grounding guard (numbers must appear in the context). Slot-filling replies ("2 pcs", a bare serial) go back to the agent that asked. | prices, stock, quote/order/ticket states, warranty decisions |
+| **Bridge** (`agents/bridge.py`) | r `products_inventory`, `hot_models`; r/w `quotes`; w `pending_actions` | Resolves the SKU from SQL (asks at most 2 clarifications) and asks for missing quantity/urgency. **Track A:** an active hot model, in stock and within `max_autoquote_qty`, gets an **HMAC-signed** `quotes` row valid 168 h. **Track B:** not hot, over cap, out of stock, discount, installation/labour, multi-item kit or proforma → email to the **Pricing Manager** (CC Procurement; **Procurement first** for pure stock shortages) plus a WAITING_INTERNAL pending action, with no numbers to the client. Duplicate requests are not re-sent. | invent prices, expose `supplier_cost_usd` |
+| **Course** (`agents/course.py`) | r/w `quotes`, `draft_orders`, `pending_actions`; r `products_inventory` | `verify_quote`: exists, same client, **HMAC signature**, **`valid_until` > now in UTC** (catches expired quotes still marked ISSUED), active status, and the claimed price must match. Any failure is rejected and **rerouted to Bridge** in the same turn, with the same item pre-filled for the client's own quote. A verified quote becomes a draft order and the Stock team is emailed (CC Procurement and Sales), with ETA. Status checks read SQL, and once the ETA has passed an "is it ready?" email goes to Stock. Cancellation before READY works; after READY it needs Sales. Other clients' orders and quotes are never disclosed. | say "ready" unless `stock_confirmed` (Stock email, Phase 4) |
+| **Dock** (`agents/dock.py`) | r `products_warranty`, `products_inventory`; r/w `tickets`; w `pending_actions` | Gives **safe Tier-1 checks from dock-scoped `warranty_checklists.md` first**, then collects model, serial and symptoms. Looks up `products_warranty` by serial with an ownership check. Reports an existing open ticket instead of duplicating it. Otherwise it opens a WAITING_TECH ticket and emails the **category technician from `staff_directory.json`** with the masked context and registry lookup. Only technician-written `last_tech_update` text is relayed. | invent repair status, authorize RMA/replacement |
+
+`agents/tools.py` enforces the table column above: a `GuardedSession` inspects every statement and ORM write and raises `TableAccessError` outside the agent's allowlist. No agent can touch `pii_vault` or write the catalogue or warranty tables.
+
+**Company contacts are not PII (logged fix b):** `CompanyContactAllowlist` is built from `store_policies.md` (hotline `+961 76 642 942`, `customerservice@` / `customersupport@gcscomputerpro.com`) plus the staff domain. `PIIMasker` leaves those untouched while still masking client numbers and emails.
+
+**Firewall hardening:** `price_manipulation` now spans a product name ("set the price of Asus Vivobook 15 X1504VA to $1" was previously missed).
+
+### 8.5 Persistence & internal email
+- `agents/graph.py`: `build_graph()`, `sqlite_checkpointer()` (`CHECKPOINT_DB`, WAL) and `GcsAssistant.from_env()`. Graph state holds JSON primitives and **masked text only**; a test greps the checkpoint file for raw PII.
+- `core/email_bus.py`: the `EmailBus` adapter contract plus `InMemoryEmailBus`. Threads are `THR-PRICING-…`, `THR-ORDER-…`, `THR-TECH-…`, `THR-HANDOFF-…`. Persistence and reply-driven wake-ups come in Phase 4; a Gmail adapter can implement the same interface later.
+- `agents/cli.py`: `python -m agents.cli [--mock] [--script <WhatsApp export>] [--db-url …] [--checkpoint-db …]`, with `/emails` and `/state` commands.
+
+### 8.6 Tests (323 passing offline + 4 opt-in live; 0 warnings)
+`test_language.py` (language, normalization, human/abuse/threat detectors, false positives, entities, intents) · `test_llm.py` (mock determinism, 429 sticky fallback, per-call fallback, toggle, factory, 503 retry on the fast model) · `test_tools.py` (22 read and 5 write boundary checks, no `supplier_cost`, product matcher, company-contact allowlist) · `test_agents.py` (end-to-end conversations through the compiled graph: Arabizi/FR/AR FAQ, BoB Finance, Aramex, hotline unmasked, Atlas never prices, 4 lock types + silent forwarding + CS Lead unlock, frustration streak, injection → lock, rate limit, no raw PII to the LLM/state, signed hot quote, 4 Track-B reasons with no numbers, Procurement for out-of-stock, French CCTV kit → PM, duplicate suppression, price injection, order + never-ready-until-Stock, expired/fake/tampered/price-mismatch/foreign quotes, ETA follow-up, cancel vs needs-human, Dock tips→serial→ticket→tech, existing ticket, tech-only updates, RMA never authorized, bare-serial routing, **SqliteSaver resume across restarts**, replies in 4 languages) · `test_live_gemini.py` (`@pytest.mark.live`, deselected by default).
+
+## 9. Build log
 
 | Step | Status | What was done |
 |---|---|---|
 | **Step 0 — Environment, Git & LLM check** | ✅ Done | Detected Windows 11 with Python 3.14 (global) and 3.12; created `.venv` on **Python 3.12.10**; pointed VS Code at it; added `.gitignore`, `.env.example`, draft `requirements.txt`, `tracker.md` and this README; confirmed git `main` + `origin`. LLM: **Google Gemini** via an AI Studio API key. |
 | **Phase 1 — DB, models, security, seed data** | ✅ Done | `core/settings.py`, `core/database.py` (WAL engine), `core/models.py` (9 tables), `core/security.py` (PII vault, injection firewall, rate limiter, quote signing), 3 legacy CSVs, `scripts/01_init_mock_db.py`, 56 pytest tests passing. |
 | **Phase 2 — Config, static RAG docs, transcripts, `rag_engine`** | ✅ Done | `config/staff_directory.json`, `config/handoff_rules.yaml`, `core/config.py`; owner-drafted RAG docs completed (placeholders filled, Aramex out-of-reach rule, no live data); 13 synthetic transcripts + `manifest.json`; `core/rag_engine.py` (fail-closed scoping, live-data leak guard, local ONNX embeddings); Smart App Control notes; seeded hot quote aligned to 7-day validity; **137 tests passing**. |
-| Phase 3 — Agents + LangGraph | ⏳ Next (awaiting approval) | |
-| Phase 4 — Email bus + SLA tracker | ⬜ | |
+| **Phase 2 follow-ups** | ✅ Done | BoB Finance re-added and re-indexed; stray parent `.pytest_cache` removed; `rag_local` / `live` markers registered with `--strict-markers`; `core.rag_engine` public API documented. |
+| **Phase 3 — Agents, LLM adapter, LangGraph** | ✅ Done | `agents/` (schemas, language, llm, tools, i18n, deps, atlas, bridge, course, dock, graph, cli, live_smoke), `core/email_bus.py`, company-contact allowlist and firewall fix in `core/security.py`; **323 tests passing, 0 warnings**; live Gemini verified (4/4 live tests). |
+| Phase 4 — Email bus + SLA tracker | ⏳ Next (awaiting approval) | |
 | Phase 5 — Miner, eval gate, Streamlit UI | ⬜ | |
 
-## 9. Reference documents
+## 10. Reference documents
 - *AI Integration in the Market — Use Case* (Word report): readiness assessment, architecture, handoff matrix, PoC strategy, 6-month roadmap.
 - *CPaaS — Use Case* (slide deck): summary of the above.

@@ -4,9 +4,10 @@
 > Statuses: `TODO` · `IN_PROGRESS` · `DONE` · `BLOCKED`
 
 ## Current Position
-- **Phase:** Phase 2 — Config, static RAG docs, transcripts, rag_engine
-- **State:** Phase 2 complete (**137/137 tests pass** via `python -m pytest`, real DB re-seeded, `data/chroma_db` built), committed & pushed — **awaiting user approval for Phase 3**
-- **Exact next task:** Phase 3.1 — `agents/schemas.py` (Pydantic v2 contracts + LangGraph state). Use `core.config.staff_directory()/handoff_rules()` and `core.rag_engine.get_rag().retriever_for(<agent>)`.
+- **Phase:** Phase 3 — Agents, LLM adapter, LangGraph
+- **State:** Phase 2 follow-ups + Phase 3 complete (**323 passed, 4 live deselected, 0 warnings** via `python -m pytest -q`; live Gemini `python -m pytest -m live` → 4 passed), committed & pushed — **awaiting user approval for Phase 4**
+- **Exact next task:** Phase 4.1 — persistent `EmailBus` (SQLite `email_messages` table or JSONL) + inbound staff-reply handler that wakes the paused agent: PM reply → Bridge issues `QuoteSource.PRICING_MANAGER` signed quote; Stock reply → Course sets `stock_confirmed` / READY_CONFIRMED; Technician reply → Dock sets `last_tech_update` / `rma_authorized`; resolve the `pending_actions` row. Then 4.2 APScheduler SLA nudger using `handoff_rules().sla_window()` / `should_escalate()`.
+- **Working-dir rule:** everything runs from inside `gcs_ai_poc/` (`python -m …`); nothing may be written to the parent folder.
 
 ## Environment Facts (verified 2026-11-29, re-checked 2026-11-30)
 | Item | Value |
@@ -22,6 +23,9 @@
 | chromadb / onnxruntime | 1.5.9 / 1.32.0 — **verified not blocked** (2026-11-30): Rust bindings, PersistentClient, `where` filters, ONNX MiniLM all OK. Fallbacks if ever blocked: `EMBEDDING_PROVIDER=hash` (offline tests) or `gemini` |
 | Embedding model | `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2` (downloaded once, ~80 MB) |
 | `.env` (user, 2026-11-30) | real `PII_HASH_SALT`, `QUOTE_SIGNING_KEY`, `LLM_AUTO_FALLBACK_ON_429=true`; user re-ran seed `--reset`, confirmed WAL + counts, 56/56 tests |
+| LangGraph stack | langgraph 1.2.24, langgraph-checkpoint-sqlite 3.1.3, langchain-google-genai 4.5.3, google-genai 3.6.1, pydantic 2.14.4 — **not blocked by SAC** |
+| Gemini (live 2026-11-30) | `gemini-3.5-flash-lite` structured outputs OK; `gemini-3.8-flash` returned transient **503 high demand** → FAQ retries on the fast model |
+| VS Code workspace | was opened on the **parent** folder → Test Explorer created a stray parent `.pytest_cache/` (removed). Recommend opening `gcs_ai_poc/` as the workspace folder |
 
 ---
 
@@ -70,23 +74,37 @@
 | 2.7 | Build real `data/chroma_db` | DONE | 5 docs → 39 chunks (atlas 25 / bridge 24 / course 31 / dock 26) |
 | 2.8 | README §5.1 SAC notes, §7 Phase 2, build log; tracker; commit + push | DONE | see Commit Log |
 
+## Phase 2 follow-ups (user requests, 2026-11-30)
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| 2.F1 | Re-add **BoB Finance** to wallet line; re-index Chroma; update tests | DONE | `store_policies.md`, `test_rag_engine.py` (BoB retrieval case + wallet assertion); on-disk freshness test now compares chunk SHA-256s (caught the stale index before rebuild) |
+| 2.F2 | Folder containment audit of parent `M510 - AI Selected Applications\` | DONE | Only stray item: `.pytest_cache/` (22:10, node ids `gcs_ai_poc/tests/...` ⇒ pytest run with parent rootdir, likely VS Code Test Explorer) → removed. 4 course files (.docx/.pptx, Oct/Nov) untouched. A parent-rootdir verification run was refused by the permission guard (correctly) and not retried |
+| 2.F3 | Zero `PytestUnknownMarkWarning` | DONE | `pytest.ini` markers `rag_local` + `live`, `--strict-markers`, `-m "not live"`; same markers registered in `tests/conftest.py::pytest_configure` (works under any rootdir); dropped `-q` from addopts so `python -m pytest -q` shows the summary line |
+| 2.F4 | Document `core.rag_engine` public API | DONE | `__all__` added; README §7.6 (no `RAGEngine`; use `StaticRAG` / `get_rag` / `format_context`) + 1-line smoke check |
+
 ## Phase 3 — Agents + LangGraph
-| # | Task | Status |
-|---|---|---|
-| 3.1 | `agents/schemas.py` | TODO |
-| 3.2 | `agents/atlas.py` | TODO |
-| 3.3 | `agents/bridge.py` | TODO |
-| 3.4 | `agents/course.py` | TODO |
-| 3.5 | `agents/dock.py` | TODO |
-| 3.6 | `graph.py` + SqliteSaver | TODO |
-| 3.6b | LLM factory: `LLM_MODE=gemini|mock`, auto-fallback to mock on HTTP 429/quota (`LLM_AUTO_FALLBACK_ON_429`) | TODO |
-| 3.7 | CLI conversation tests | TODO |
-| 3.8 | README/tracker, commit, push | TODO |
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| 3.0 | Company-contact PII allowlist (logged issue 9) | DONE | `core/security.py`: `CompanyContactAllowlist`, `company_allowlist()` (from `store_policies.md` + staff domain), `PIIMasker(vault, allowlist=None)` |
+| 3.0b | Firewall gap: `price_manipulation` gap 20→60 chars | DONE | "set the price of Asus Vivobook 15 X1504VA to $1" was missed; Phase 1 benign tests still pass |
+| 3.1 | `agents/schemas.py` | DONE | `Language`, `Intent`, `Route` (incl. `locked_human`, `throttled`), `Entities`, `TriageResult`, `FaqAnswer`, `InboundMessage`, `AgentReply`, `GraphState` (JSON primitives only) |
+| 3.1b | `agents/language.py` (deterministic multilingual layer) | DONE | language detect, Arabizi/FR/AR→EN normalization (logged issue 8), human/abuse/threat/anger detectors w/ glossary false positives, entities, rule intents; frustration capped at 0.8 (locks via streak) |
+| 3.1c | `agents/i18n.py`, `agents/deps.py`, `agents/tools.py` | DONE | 4-language templates; `AgentDeps`; `AgentDB`/`GuardedSession` table boundaries, `match_product`, `categories_in`, `next_id`, `open_internal_thread` |
+| 3.1d | `core/email_bus.py` (interface + in-memory) | DONE | pulled forward from 4.1 because agents must email in Phase 3; persistence + reply wake-ups remain Phase 4 |
+| 3.2 | `agents/atlas.py` | DONE | preprocess (rate limit → mask → firewall, outside graph), triage ⊕ safety merge, 6 lock reasons, silent forwarding while locked, sticky slot routing, grounded FAQ (number guard) |
+| 3.3 | `agents/bridge.py` | DONE | SQL-first, Track A signed quote (168 h), Track B PM/Procurement email + pending action, kits/BoM, duplicate suppression |
+| 3.4 | `agents/course.py` | DONE | `verify_quote` (exists/client/HMAC/UTC expiry/status/claimed price) → reroute to Bridge; order + Stock email; status + ETA follow-up; cancel / needs-human |
+| 3.5 | `agents/dock.py` | DONE | dock-scoped RAG Tier-1 tips first, serial/model/symptoms, warranty registry + ownership, open-ticket dedupe, ticket + category tech email, tech-only updates |
+| 3.6 | `agents/graph.py` + SqliteSaver | DONE | `build_graph`, `sqlite_checkpointer`, `GcsAssistant` (+ `from_env`); user asked for `agents/graph.py` (plan had root `graph.py`) |
+| 3.6b | `agents/llm.py` LLM adapter | DONE | `GeminiLLM` (fast model triage, main model FAQ, 503→fast-model retry, `max_retries=0`), `MockLLM`, `FallbackLLM` (sticky 429 fallback, per-call otherwise, `force_mock` toggle), `get_llm()` |
+| 3.6c | Live check | DONE | `agents/live_smoke.py` + `tests/test_live_gemini.py` (`@pytest.mark.live`, deselected by default) — both run once: 4/4 live passed |
+| 3.7 | CLI + conversation tests | DONE | `agents/cli.py` (`--mock --script --db-url --checkpoint-db`, `/emails`, `/state`); tests: `test_language.py`, `test_llm.py`, `test_tools.py`, `test_agents.py` → **323 passed, 0 warnings** |
+| 3.8 | README §5 / §7.6–7.7 / §8, tracker, `.env.example` (`LLM_TIMEOUT_SECONDS`, `GEMINI_EMBEDDING_MODEL`), commit, push | DONE | see Commit Log |
 
 ## Phase 4 — Email bus + SLA tracker
 | # | Task | Status |
 |---|---|---|
-| 4.1 | `core/email_bus.py` | TODO |
+| 4.1 | Persistent `EmailBus` + inbound staff-reply handler waking Bridge / Course / Dock (interface + in-memory bus already in `core/email_bus.py`) | TODO |
 | 4.2 | `core/state_tracker.py` + APScheduler | TODO |
 | 4.3 | Async wake-up tests (fast SLA) | TODO |
 | 4.4 | README/tracker, commit, push | TODO |
@@ -106,13 +124,16 @@
 2. ~~Embeddings~~ — APPROVED: `EMBEDDING_PROVIDER=local` (Chroma ONNX MiniLM).
 3. ~~Mock LLM~~ — APPROVED: `LLM_MODE=mock` for tests + **auto-fallback on 429** and a **1-click toggle** in Streamlit/eval (tasks 3.6b, 5.3).
 4. ~~Email~~ — APPROVED: simulated email bus behind a swap-ready adapter interface (Gmail later).
-5. **User action (non-blocking):** `.env` still has the placeholder `PII_HASH_SALT` (code warns). Set a long random value, then re-run `scripts/01_init_mock_db.py --reset` (tokens change with the salt). Optionally add `QUOTE_SIGNING_KEY` and `LLM_AUTO_FALLBACK_ON_429=true` to `.env` (code defaults already cover them).
+5. ~~`.env` placeholder salt~~ — RESOLVED by user 2026-11-30 (real `PII_HASH_SALT`, `QUOTE_SIGNING_KEY`, `LLM_AUTO_FALLBACK_ON_429=true`, seed re-run).
 6. ~~Windows Smart App Control / SQLAlchemy `_util_cy`~~ — RESOLVED permanently by user: SQLAlchemy reinstalled pure-Python (`DISABLE_SQLALCHEMY_CEXT=1`, `--no-binary sqlalchemy`). **Rule:** never call `.venv\Scripts\*.exe` launchers; always `python -m <tool>`. Watch for new unsigned .pyd/.dll when adding deps (Phase 3: langgraph-checkpoint-sqlite; Phase 5: streamlit — run via `python -m streamlit run app.py`).
 7. Re-running the seed without `--reset` upserts seeded rows (quote `valid_until` dates are refreshed relative to now) — don't re-seed mid-demo.
-8. **RAG + raw Arabizi:** MiniLM embeds raw Arabizi weakly (d≈0.73 vs ≈0.45–0.6 for English). Phase 3 Atlas must normalize to English tokens *before* calling `retrieve()`.
-9. **Business phone in RAG:** `store_policies.md` holds the real GCS hotline `+961 76 642 942` and `@gcscomputerpro.com` emails (user-provided). The PII masker would tokenize them if Atlas re-masked its own output — Phase 3: mask only inbound client text, or allowlist company contact details.
+8. ~~RAG + raw Arabizi~~ — RESOLVED in Phase 3: Atlas retrieves with `triage.normalized_query_en` (+ FAQ-topic hint); replies stay in the client's language.
+9. ~~Business phone in RAG~~ — RESOLVED in Phase 3: `CompanyContactAllowlist` (tests: `test_tools.py`, `test_agents.py::test_company_hotline_not_masked_in_answer_or_input`).
 10. **Transcript miner (Phase 5):** masker leaves a bare first-name sign-off (e.g. "Tarek") unmasked — pass the email `From:` display name / WhatsApp profile name as `known_names`. Also implement fallback sample generation if `data/raw_transcripts/` is empty.
 11. If `EMBEDDING_PROVIDER` changes, rebuild: `python -m core.rag_engine --reset` (mismatch raises `EmbeddingMismatchError`).
+12. **Phase 4 contract:** agents already write `pending_actions` with `email_thread_id`, `waiting_on_dept`, demo SLA deadlines; Course only says "ready" when `draft_orders.stock_confirmed` is True; Dock only relays `tickets.last_tech_update`; Bridge Track-B payload has `sku/item/quantity/urgency/reasons/session_id` for issuing the PM-approved quote (`QuoteSource.PRICING_MANAGER`, validity ≤ 336 h). The reply handler must post the client message into the same LangGraph thread (session_id is in the payload).
+13. `InMemoryEmailBus` lives only for one process; the CLI shows emails per run. Phase 4 persistence is needed for Streamlit + scheduler to share threads.
+14. Gemini quirk: these 3.x models ignore `temperature` (langchain warns; warning filtered in `GeminiLLM`). `gemini-3.8-flash` may return 503 under load — handled by fast-model retry, then per-call mock fallback.
 
 ## Commit Log
 | Commit | Phase | Summary |
@@ -122,3 +143,5 @@
 | `3368f86` | 1 | feat(core): Phase 1 - SQLite WAL data layer, 9 models, PII/injection/rate-limit security, seed script + 56 tests |
 | `b4a31d8` | 1 | docs(tracker): record Phase 1 commit hash |
 | `1073ad8` | 2 | feat(rag): Phase 2 - staff/handoff config, completed static RAG docs, transcripts, scoped ChromaDB engine + 137 tests |
+| `8150c3c` | 2 | docs(tracker): record Phase 2 commit hash |
+| _(this commit)_ | 2F+3 | feat(agents): Phase 3 - Atlas/Bridge/Course/Dock, LLM adapter, LangGraph + housekeeping (BoB Finance, markers, rag API docs) — 323 tests |

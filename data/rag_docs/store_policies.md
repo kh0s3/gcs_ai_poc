@@ -31,7 +31,7 @@ Considering local banking regulations and international B2B compliance:
   - Local Fresh USD bank transfers (Bloom Bank) and international SWIFT wires for approved B2B accounts.
   - **Release Rule:** Hardware is never released on a screenshot of a transfer alone; Accounting must confirm cleared funds before Stock releases the order.
 - **Digital Wallets & Money Transfer Services:**
-  - Accepted local wallets/services: **Whish Money** and **OMT**. Transfer fees are borne by the client unless explicitly waived on an official B2B invoice.
+  - Accepted local wallets/services: **Whish Money**, **OMT** and **BoB Finance**. Transfer fees are borne by the client unless explicitly waived on an official B2B invoice.
 - **Cards & Checks:**
   - International/Local POS Cards: Not accepted until further notice.
   - Banker's / Corporate Checks: Not accepted until further notice.

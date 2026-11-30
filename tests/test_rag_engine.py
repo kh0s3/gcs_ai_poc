@@ -93,6 +93,8 @@ def test_edge_case_rules_preserved():
     assert "master/slave inverter" in docs["arabizi_glossary.md"]           # false-positive caution
     assert "baddi ehke ma3 7ada" in docs["arabizi_glossary.md"]
     assert "screenshot of a transfer alone" in docs["store_policies.md"]
+    for wallet in ("Whish Money", "OMT", "BoB Finance"):                     # owner-confirmed wallets
+        assert wallet in docs["store_policies.md"], wallet
     assert "Q-9999" in docs["quoting_guidelines.md"]                         # adversarial example
     assert "IATA" in docs["shipping_etas.md"]
     assert "generator phase spikes" in docs["warranty_checklists.md"]
@@ -271,6 +273,7 @@ def local_rag():
 @pytest.mark.parametrize("agent,query,source,section_hint", [
     ("atlas", "What time do you open on Saturday?", "store_policies.md", "Operating Hours"),
     ("atlas", "Which payment methods do you accept, Whish or OMT?", "store_policies.md", "Payment"),
+    ("atlas", "Can I pay with BoB Finance?", "store_policies.md", "Payment"),
     ("atlas", "Can I return an opened laptop?", "store_policies.md", "Returns"),
     ("atlas", "Do you deliver to remote villages in Akkar?", "shipping_etas.md", "Delivery Zones"),
     ("atlas", "I want to speak to a human, get me a manager", "arabizi_glossary.md", ""),
@@ -311,4 +314,6 @@ def test_built_store_on_disk_is_current():
     rag = StaticRAG()
     if get_env("EMBEDDING_PROVIDER", "local") != "local":
         pytest.skip("non-local provider configured")
-    assert rag.count() == sum(len(d.chunks) for d in load_documents())
+    stored = {m["content_sha256"] for m in rag.all_metadata()}
+    expected = {c.content_sha256 for d in load_documents() for c in d.chunks}
+    assert stored == expected, "data/chroma_db is stale: run `python -m core.rag_engine --reset`"
