@@ -1,0 +1,12 @@
+From: Lara Chidiac <accounts@chidiac-architects.example>
+To: customerservice@gcscomputerpro.com
+Date: Fri, 07 Nov 2026 11:22:00 +0200
+Subject: Facture TVA pour société
+Message-ID: <em03-a@chidiac-architects.example>
+
+Bonjour,
+Est-ce que vous délivrez des factures officielles avec TVA pour une société? Nous avons un numéro fiscal.
+Et est-ce que le virement bancaire en fresh USD est accepté?
+
+Merci,
+Lara Chidiac

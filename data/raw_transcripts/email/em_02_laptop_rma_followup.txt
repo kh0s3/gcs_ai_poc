@@ -1,0 +1,23 @@
+From: Tarek Mouawad <tarek.mouawad@example.com>
+To: customersupport@gcscomputerpro.com
+Date: Wed, 05 Nov 2026 17:40:00 +0200
+Subject: Laptop not powering on - warranty?
+Message-ID: <em02-a@example.com>
+
+Hello,
+My Asus TUF Gaming F15 bought from you in May does not power on since yesterday. The charger LED is on.
+It happened after the electricity came back from the generator (moteur). Serial: N5K0LP7654321.
+Is it under warranty, and can you replace it?
+
+Tarek
+03 552 619
+
+---
+From: GCS Customer Support <customersupport@gcscomputerpro.com>
+Date: Thu, 06 Nov 2026 09:15:00 +0200
+Subject: RE: Laptop not powering on - warranty?
+In-Reply-To: <em02-a@example.com>
+
+Hello Tarek,
+Thanks for the details. Our laptop technician is reviewing the warranty record and the symptoms.
+Please do not open the laptop. We will confirm the next step (bench diagnosis) on this thread.

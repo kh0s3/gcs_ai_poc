@@ -1,0 +1,5 @@
+22/10/2026, 08:55 - +961 70 245 117: ya zalame l UPS kharben, bi zammer kil shway w fi daw a7mar
+22/10/2026, 08:56 - +961 70 245 117: ken 3al moteur lamma ta2 w ba3den sar hek
+22/10/2026, 09:02 - GCS Computer Pro: Sorry about that! Please send the exact model and the serial number (sticker at the back). Is the beep continuous or fast pulsing?
+22/10/2026, 09:05 - +961 70 245 117: APC Smart-UPS 1500, S/N AS2210098871, continuous beep
+22/10/2026, 09:07 - GCS Computer Pro: Thanks. Our power technician will check the warranty and get back to you. Please don't open the unit.

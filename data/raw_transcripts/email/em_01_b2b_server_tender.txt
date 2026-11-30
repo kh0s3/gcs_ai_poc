@@ -1,0 +1,26 @@
+From: Joelle Karam <procurement@cedar-relief-ngo.example>
+To: customerservice@gcscomputerpro.com
+Date: Mon, 03 Nov 2026 09:12:00 +0200
+Subject: Proforma request - 2 rack servers for NGO field office
+Message-ID: <em01-a@cedar-relief-ngo.example>
+
+Dear GCS team,
+
+We need a proforma invoice for 2 x Dell PowerEdge R250 (Xeon E-2314, 32GB RAM, 2 x 1TB SSD RAID1)
+plus 1 x APC Smart-UPS 1500VA, for our Tripoli field office. Our donor requires the proforma in USD
+with VAT shown separately before Friday. Payment by SWIFT transfer after approval.
+
+Best regards,
+Joelle Karam
+Procurement Officer
++961 1 480 233
+
+---
+From: GCS Customer Service <customerservice@gcscomputerpro.com>
+Date: Mon, 03 Nov 2026 10:05:00 +0200
+Subject: RE: Proforma request - 2 rack servers for NGO field office
+In-Reply-To: <em01-a@cedar-relief-ngo.example>
+
+Dear Joelle,
+Thank you. Our pricing team is finalizing the proforma (custom server configuration + tender
+documentation); procurement is checking availability. We will send the final document on this thread.

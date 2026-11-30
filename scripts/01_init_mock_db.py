@@ -164,7 +164,7 @@ def seed_live_state(session: Session, clients: dict[str, str]) -> dict[str, int]
     quotes = [
         # Valid autonomous hot-model quote -> happy path for Course.
         _quote("Q-2026-1001", clients["rami"], "HIK-DS2CD1043G2-I", 8, 49.00,
-               QuoteSource.HOT_MODEL, QuoteStatus.ISSUED, now + timedelta(days=14)),
+               QuoteSource.HOT_MODEL, QuoteStatus.ISSUED, now + timedelta(days=7)),  # 168 h policy
         # Past valid_until but status not yet swept -> Course must check the DATE.
         _quote("Q-2026-1002", clients["nour"], "ASUS-X1504VA-I5", 2, 549.00,
                QuoteSource.HOT_MODEL, QuoteStatus.ISSUED, now - timedelta(days=3)),

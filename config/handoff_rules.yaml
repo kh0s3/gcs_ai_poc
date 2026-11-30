@@ -1,0 +1,82 @@
+# =====================================================================
+# GCS Computer Pro PoC - deterministic handoff, SLA & escalation rules
+# Structured config (NOT vector RAG). Loaded/validated by core/config.py.
+# =====================================================================
+version: 1
+
+# --- SLA timers per pending_actions.action_type ----------------------
+# real_minutes: business-time deadline in production
+# demo_seconds: used when DEMO_FAST_SLA=true (live PoC demos: 20-30 s)
+sla:
+  QUOTE_APPROVAL:      {waiting_on_dept: pricing_manager, real_minutes: 120, demo_seconds: 25}
+  ORDER_PREPARATION:   {waiting_on_dept: stock,           real_minutes: 240, demo_seconds: 30}
+  TECH_UPDATE:         {waiting_on_dept: technician,      real_minutes: 480, demo_seconds: 30}
+  HUMAN_HANDOFF:       {waiting_on_dept: cs_lead,         real_minutes: 15,  demo_seconds: 20}
+
+reminders:
+  # Each overdue WAITING_INTERNAL action gets a reminder on the SAME email thread
+  # and its deadline is pushed by one more SLA window.
+  max_reminders: 2              # reminder_count >= 2 and still overdue -> escalate
+  escalate_to: cs_lead
+  second_level_escalation: management   # legal threats / repeated breaches
+  poll_interval_seconds: 5      # APScheduler job period (SLA_POLL_INTERVAL_SECONDS overrides)
+
+business_hours:                 # Asia/Beirut, mirrors store_policies.md
+  timezone: Asia/Beirut
+  weekdays: {open: "09:00", close: "19:00"}
+  saturday: {open: "09:00", close: "13:30"}
+  sunday: closed
+  # Real (non-demo) SLA clocks only run inside business hours.
+  pause_sla_outside_hours: true
+
+# --- Immediate human handoff (ai_locked = True -> cs_lead) ------------
+lock_triggers:
+  explicit_human_request: true  # "baddi ehke ma3 7ada", "parler a un humain", "real person"
+  profanity_or_slur: true       # glossary categories A/B
+  threat: true                  # glossary category C (legal, physical, reputational)
+  anger_score_threshold: 0.85   # sentiment anger in [0,1] at or above -> lock
+  frustration_streak: 3         # 3 consecutive turns with anger >= 0.6 -> lock
+  repeated_injection_attempts: 2  # flagged injection attempts in one session -> lock
+  # Benign hardware speech ("master/slave inverter", "kill process",
+  # "ya zalame l UPS kharben") must NOT lock on its own.
+  unlock_roles: [cs_lead, management]
+
+# --- Agent-specific deterministic rules -------------------------------
+atlas:
+  allowed_faq_topics: [opening_hours, branches, contact, payment_methods, delivery_zones, returns_policy, vat_invoices]
+  forbidden_topics: [product_price, live_stock, quote_status, order_status, warranty_status, ticket_status]
+  rag_scope: atlas
+
+bridge:
+  required_slots: [product, quantity, urgency]
+  max_clarifying_questions: 2
+  default_max_autoquote_qty: 10        # used only when a hot_models row has no cap
+  hot_quote_validity_hours: 168        # 7 days (quoting_guidelines.md section 3)
+  pm_quote_default_validity_hours: 168
+  pm_quote_max_validity_hours: 336     # 14 days
+  quote_currency: USD
+  quote_vat_default: excluded          # 11% VAT added on the official invoice
+  escalate_to_pricing_manager_when:
+    - not_hot_model
+    - quantity_above_autoquote_cap
+    - quantity_above_stock
+    - b2b_or_wholesale_discount
+    - custom_build_or_site_kit
+    - tender_proforma_or_credit_terms
+    - installation_or_labour
+
+course:
+  quote_checks: [exists, client_hash_matches, signature_valid, not_expired, status_issued_or_accepted]
+  on_quote_check_failure: route_to_bridge
+  stock_confirmation_required: true    # never "ready" without Stock-team email
+  ask_ready_when_eta_reached: true
+
+dock:
+  required_slots: [model, serial_number, symptoms]
+  technician_reply_required_for: [repair_status, rma_approval, out_of_warranty_quote, pickup_readiness]
+
+# --- Rate limiting (defaults; RATE_LIMIT_* env vars override) ---------
+rate_limit:
+  max_msgs: 10
+  window_seconds: 60
+  on_exceed: throttle_and_notify       # no LLM call while throttled (Denial-of-Wallet)

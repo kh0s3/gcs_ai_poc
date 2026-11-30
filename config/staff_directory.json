@@ -1,0 +1,85 @@
+{
+  "_comment": "Internal GCS staff routing for the simulated email bus. Fictional mailboxes on the reserved .example TLD. Structured config, never vector RAG. Swap for real Gmail addresses only in production .env-driven deployments.",
+  "version": 1,
+  "domain": "gcs-poc.example",
+  "departments": {
+    "pricing_manager": {
+      "display_name": "Pricing Manager",
+      "email": "pricing.manager@gcs-poc.example",
+      "role": "Approves every non-hot-model, bulk, B2B or custom quote replied on the quote thread",
+      "can_unmask_pii": false
+    },
+    "procurement": {
+      "display_name": "Procurement",
+      "email": "procurement@gcs-poc.example",
+      "role": "CC on every pricing thread; confirms supplier backorders, import lead times and order sourcing",
+      "can_unmask_pii": false
+    },
+    "sales": {
+      "display_name": "Sales Desk",
+      "email": "sales@gcs-poc.example",
+      "role": "Owns draft sales orders, invoicing and delivery scheduling (including Aramex hand-offs)",
+      "can_unmask_pii": false
+    },
+    "stock": {
+      "display_name": "Stock & Warehouse Team",
+      "email": "stock@gcs-poc.example",
+      "role": "Only department that can confirm an order is prepared and ready for pickup or delivery",
+      "can_unmask_pii": false
+    },
+    "accounting": {
+      "display_name": "Accounting",
+      "email": "accounting@gcs-poc.example",
+      "role": "Confirms cleared funds (bank transfer, Whish Money, OMT) before Stock releases goods",
+      "can_unmask_pii": false
+    },
+    "cs_lead": {
+      "display_name": "Customer Service Lead",
+      "email": "cs.lead@gcs-poc.example",
+      "role": "Human handoff inbox: ai_locked sessions, abuse/threats, SLA escalations after max reminders",
+      "can_unmask_pii": true
+    },
+    "management": {
+      "display_name": "Management",
+      "email": "management@gcs-poc.example",
+      "role": "Second-level escalation for legal threats and repeated SLA breaches",
+      "can_unmask_pii": true
+    }
+  },
+  "technicians": {
+    "cctv": {
+      "display_name": "Security Systems Technician",
+      "email": "tech.cctv@gcs-poc.example",
+      "specialties": ["Hikvision cameras", "NVR/DVR", "PTZ", "PoE runs"]
+    },
+    "laptops": {
+      "display_name": "Computers & Peripherals Technician",
+      "email": "tech.laptops@gcs-poc.example",
+      "specialties": ["Laptops", "Desktops", "Servers", "Monitors", "Printers", "Projectors", "Money counters"]
+    },
+    "power": {
+      "display_name": "Power & Networking Technician",
+      "email": "tech.power@gcs-poc.example",
+      "specialties": ["APC UPS", "Solar inverters & batteries", "Routers", "Switches", "Access points", "Cabling"]
+    }
+  },
+  "category_to_technician": {
+    "Laptops": "laptops",
+    "Servers": "laptops",
+    "Monitors": "laptops",
+    "Printers": "laptops",
+    "Projectors": "laptops",
+    "Money Counters": "laptops",
+    "Security": "cctv",
+    "UPS & Solar": "power",
+    "Networking": "power",
+    "Cables": "power"
+  },
+  "default_technician": "laptops",
+  "thread_routing": {
+    "QUOTE_APPROVAL": {"to": ["pricing_manager"], "cc": ["procurement"]},
+    "ORDER_PREPARATION": {"to": ["stock"], "cc": ["procurement", "sales"]},
+    "TECH_UPDATE": {"to": ["technician"], "cc": []},
+    "HUMAN_HANDOFF": {"to": ["cs_lead"], "cc": []}
+  }
+}
