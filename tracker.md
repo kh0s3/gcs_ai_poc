@@ -121,4 +121,4 @@
 | `a2e1fe8` | 0 | chore: Step 0 environment, git hygiene, tracker & README outline |
 | `3368f86` | 1 | feat(core): Phase 1 - SQLite WAL data layer, 9 models, PII/injection/rate-limit security, seed script + 56 tests |
 | `b4a31d8` | 1 | docs(tracker): record Phase 1 commit hash |
-| _(this commit)_ | 2 | feat(rag): Phase 2 - staff/handoff config, completed static RAG docs, transcripts, scoped ChromaDB engine + 137 tests |
+| `1073ad8` | 2 | feat(rag): Phase 2 - staff/handoff config, completed static RAG docs, transcripts, scoped ChromaDB engine + 137 tests |
