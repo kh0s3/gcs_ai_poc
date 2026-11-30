@@ -315,6 +315,50 @@ class PIIMasker:
         return MaskResult(masked_text=text, entities=entities)
 
 
+_NON_PERSON_WORDS = {
+    w.casefold() for w in (
+        "GCS Computer Pro Customer Support Service Team Sales Desk Stock Warehouse Procurement Pricing Manager "
+        "Accounting Management Technician Info Admin Contact Noreply No Reply Mailer Daemon Office Dept Department "
+        "Lead Assistant Bot Gmail Hotmail Outlook Yahoo Mail Example Company Ltd Sarl Sal Group"
+    ).split()
+}
+
+
+def sender_known_names(from_header: Optional[str]) -> list[str]:
+    """Person names carried by sender metadata, for :meth:`PIIMasker.mask(known_names=...)`.
+
+    ``"Tarek Mouawad <tarek.mouawad@example.com>"`` -> ``["Tarek Mouawad", "Tarek", "Mouawad"]`` so that a bare
+    first-name sign-off ("Tarek") or a greeting in a reply ("Hello Tarek,") is masked even when no
+    "my name is" / "Regards," pattern is present. Uses the display name AND the address local part
+    (``tarek.mouawad``); company / role mailboxes ("GCS Customer Support") yield nothing.
+    """
+    from email.utils import parseaddr
+
+    if not from_header:
+        return []
+    display, address = parseaddr(from_header)
+    if not address and "@" in from_header:
+        address = from_header.strip()
+    names: list[str] = []
+
+    def person_words(words: list[str]) -> list[str]:
+        return [w for w in words if len(w) >= 3 and w.isalpha() and w.casefold() not in _NON_PERSON_WORDS
+                and w.casefold() not in NAME_STOPWORDS]
+
+    disp_words = person_words(re.split(r"[\s,\"'()]+", display.strip()))
+    if disp_words:
+        names.append(" ".join(disp_words))
+        names.extend(disp_words)
+    if address and "@" in address and not company_allowlist().allows_email(address):
+        local = address.split("@", 1)[0]
+        local_words = person_words([p.capitalize() for p in re.split(r"[._\-+]+", local) if not any(c.isdigit() for c in p)])
+        if len(local_words) >= 2:
+            names.append(" ".join(local_words))
+        names.extend(local_words)
+    seen: set[str] = set()
+    return [n for n in names if not (n.casefold() in seen or seen.add(n.casefold()))]
+
+
 class LookupOnlyVault:
     """Vault stand-in for guards that must never WRITE ``pii_vault`` (e.g. inside another open transaction).
 

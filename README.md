@@ -60,15 +60,16 @@ The AI is an **intermediary, never the final authority** on sensitive tasks (non
 WhatsApp, client email and internal staff email are **simulated** (CLI + Streamlit). Channels and the email bus sit behind adapter interfaces so real **WhatsApp Business API, Gmail API and voice transcription** can be plugged in later without touching the agents.
 
 ## 3. Tech stack
-Python 3.12 (`.venv`) · LangGraph · Pydantic v2 · Google Gemini via `langchain-google-genai` (`gemini-3.8-flash` for reasoning, `gemini-3.5-flash-lite` for high-volume steps) · SQLModel/SQLite (WAL) · ChromaDB (local ONNX embeddings) · APScheduler · Streamlit · pytest
+Python 3.12 (`.venv`) · LangGraph · Pydantic v2 · Google Gemini via `langchain-google-genai` (`gemini-3.1-flash-lite` main + `gemini-3.5-flash-lite` fast since 2026-12-01; see §11.1) · SQLModel/SQLite (WAL) · ChromaDB (local ONNX embeddings) · APScheduler · Streamlit · pytest
 
 **LLM resilience:** `LLM_MODE=mock` gives a deterministic offline LLM for tests. Each Gemini call goes through a ladder: retry the same model once on a dropped connection or a 500/502/503, then switch between `GEMINI_MODEL` and `GEMINI_FAST_MODEL`, then fall back to the mock for that call only. A 429/quota error switches to the mock for good (`LLM_AUTO_FALLBACK_ON_429=true`). Every reply records which model actually answered (§9). The Streamlit UI offers a 1-click Gemini ⇄ Mock toggle.
 
-## 4. Project structure (target)
+## 4. Project structure
 ```text
 gcs_ai_poc/
 ├── config/            staff_directory.json, handoff_rules.yaml
-├── data/              legacy_exports/, rag_docs/, raw_transcripts/
+├── data/              legacy_exports/, rag_docs/, raw_transcripts/, eval/ (masked golden set + reports)
+├── ui/                controller.py (headless logic behind the Streamlit app)
 ├── scripts/           01_init_mock_db.py, 02_transcript_miner.py
 ├── core/              settings, config, database, models, security, rag_engine,
 │                      email_bus (persisted internal threads), state_tracker (APScheduler SLA monitor)
@@ -86,7 +87,10 @@ py -3.12 -m venv .venv                       # Python 3.12 is required (3.14 bre
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env                       # then set GOOGLE_API_KEY, PII_HASH_SALT, QUOTE_SIGNING_KEY
 
-.venv\Scripts\python.exe scripts\01_init_mock_db.py --reset   # build + seed data/gcs_poc.db
+.venv\Scripts\python.exe scripts\01_init_mock_db.py --reset   # build + seed data/gcs_poc.db (+ 3 live demo staff threads)
+.venv\Scripts\python.exe -m streamlit run app.py              # ★ the simulator UI (see §11.6 demo walkthrough)
+.venv\Scripts\python.exe scripts\02_transcript_miner.py       # masked golden eval set -> data/eval/
+.venv\Scripts\python.exe eval_runner.py                       # 95 % routing & guardrail gate (offline); --live for Gemini
 .venv\Scripts\python.exe -m core.rag_engine --reset           # build data/chroma_db (first run downloads the ~80 MB ONNX MiniLM model)
 .venv\Scripts\python.exe -m pytest                            # full test suite
 .venv\Scripts\python.exe -m pytest -m "not rag_local"         # skip the real-embedding retrieval tests
@@ -354,7 +358,70 @@ CLIENT> /tick  /inbox  /emails
 
 Test-isolation fix: the session-wide offline RAG fixture now uses its own persistent Chroma client in a pytest temp dir. Every `ephemeral=True` store shares Chroma's single in-process system, and the collection create/delete churn in `test_rag_engine.py` intermittently corrupted the long-lived collection (`InternalError: Error finding id`). The failure showed up once later test files started using it. Runtime code is unaffected (one persistent store).
 
-## 11. Build log
+## 11. Phase 5 — Streamlit simulator, transcript miner & 95 % eval gate (implemented)
+
+### 11.1 LLM polish (Phase 5 Part A)
+- **Exact numerals in FAQ answers.** The FAQ prompt now requires every time, amount and window to be copied **exactly with digits** in every language ("9:00 AM", "1:30 PM", "USD 3", "7 days"), never spelled out, using natural Arabizi (`se3a`, never `sefe`). A deterministic backstop in Atlas replaces an hours or delivery answer that contains no real numeral with the extractive context-only answer. Arabizi letter-digits such as `mnefta7` or `3ajil` don't count as numerals. The RAG docs are unchanged (Saturday closes at 1:30 PM).
+- **Model choice from a live benchmark (2026-12-01).** `gemini-3.5`–`3.8-flash` were congested (503/504, 5–12 s). `gemini-2.5-flash` and `2.5-flash-lite` are listed but return *model not found*. `gemini-3.1-flash-lite` answered in 1–5 s, so **`GEMINI_MODEL=gemini-3.1-flash-lite`** and `GEMINI_FAST_MODEL=gemini-3.5-flash-lite` (two different models, so the ladder still has real redundancy).
+- **Circuit breaker** (`agents/llm.py`, shared per process). After `LLM_CIRCUIT_FAILURES` (2) consecutive 503/504/timeouts or "model not found", a model is skipped for `LLM_CIRCUIT_COOLDOWN_SECONDS` (180). Chat turns then go straight to the healthy model instead of stalling about 14 s each time. After the cool-down one trial call is allowed. A 429 never trips the breaker (the sticky mock fallback handles quota). Skipped models appear in provenance as `DEMOTED (circuit open Ns)`, and open circuits are shown in the Streamlit sidebar.
+- **Live results:** `live_smoke` passes; the FAQ typically takes **1.6–1.8 s** (`Nhar el sabt mnefta7 mn el se3a 9:00 AM la el se3a 1:30 PM.`). One run hit a single `ReadTimeout` on 3.1-flash-lite; the fallback model answered and the check still passed. Inside the app, the breaker absorbs such stalls after the second one.
+
+### 11.2 Live-demo seed
+`scripts/01_init_mock_db.py --reset` now also creates **3 live staff threads** (pending action, request email, client session) so the Staff Inbox is usable immediately:
+
+| Thread | Waiting on | Client (language) | One-click reply → effect |
+|---|---|---|---|
+| `THR-PRICING-DEMO0001` | Pricing Manager (CC Procurement) | Karim (en): 2 × Dell PowerEdge R250 | Approve → signed `PRICING_MANAGER` quote in Karim's chat |
+| `THR-ORDER-0301` | Stock (CC Procurement, Sales) | Maya (arabizi): order SO-2026-0301 | READY → "order ready" in Arabizi |
+| `THR-TECH-0501` | CCTV technician | Rami (fr): NVR ticket T-2026-0501 | In repair → technician update in French, internal notes stripped |
+
+`--no-demo-actions` gives an empty queue; the agent unit tests use it. The seed is idempotent and never duplicates the demo actions.
+
+### 11.3 Streamlit simulator (`app.py` + `ui/controller.py`)
+- **Sidebar:** Gemini ⇄ Mock radio with the model that actually served the last turn, fallback reason and open circuits; APScheduler toggle, **Tick SLA now** and 3-second auto-refresh; client session selector (seeded demo clients + **New client** with phone/email, profile name and WhatsApp/email/voice channel); **Reset / Seed live demo** (behind a confirm checkbox).
+- **Client chat (left):** multi-turn EN / FR / AR / Arabizi; badges for `ACTIVE` / `LOCKED_HUMAN`, the active agent (Atlas, Bridge, Course or Dock), channel, language and client token. Every reply carries a caption with agent · route · language · injection flag · LLM provenance. **Async staff-reply notifications** appear automatically (`async · quote_issued`). There are 6 sample messages, **4 one-click attacks** (prompt injection, fake quote, price manipulation, cost exfiltration), a voice-note mock-STT adapter, and a CS-Lead unlock button.
+- **Staff inbox (right):** filter by mailbox (Pricing Manager, Procurement, Stock, Sales, Technician, CS Lead, Management). Each thread shows type, status, SLA countdown, OVERDUE, reminder and escalation badges and the full email history. **One-click replies send the exact phrasings `agents/staff_replies.py` parses** (a test asserts every template parses as intended), plus a custom reply as any role and a live SLA table.
+- **DB · Security · Vault tab:** quotes with **live HMAC re-verification and UTC expiry**, draft orders, tickets, pending actions, the internal email log (`pii_redacted` flag), and the **PII vault**: masked (`••••••`) for every role except `cs_lead` / `management`, which go through `PIIVault.unmask()`. Supplier cost is never shown.
+- **Miner · Eval tab:** run the miner and the batch-replay eval from the UI.
+- **No duplicate threads on reruns:** one `DemoController` per database through `st.cache_resource`, and the scheduler runs through `get_or_start_scheduler(db_url)` / `stop_scheduler(db_url)` (one APScheduler thread per DB per process).
+- **Smart App Control:** launched with `python -m streamlit run app.py`; a headless launch passed the health check (`/_stcore/health` → `ok`), and nothing was blocked.
+
+### 11.4 Transcript miner (`scripts/02_transcript_miner.py`) — closes logged issue 10
+- Parses WhatsApp exports (`dd/mm/yyyy, hh:mm - sender: text`, multi-line) and email threads (headers, `---` separators).
+- **Sender metadata → masking:** `core.security.sender_known_names()` turns `From: Tarek Mouawad <tarek.mouawad@example.com>` into `["Tarek Mouawad", "Tarek", "Mouawad"]` (display name **and** address local part; company or numeric mailboxes yield nothing). That list feeds `PIIMasker.mask(known_names=…)`, so the **bare sign-off "Tarek"** and "Hello Tarek," in the reply are masked. Atlas uses the same helper for email-channel senders.
+- Outputs to `data/eval/` (masked only): `golden_eval_dataset.jsonl` (13 transcripts labelled from `manifest.json` + 28 curated EN/FR/AR/Arabizi cases = **41 cases**), `mined_transcripts.jsonl`, `arabizi_terms.jsonl`, `mining_report.json`.
+- **Raw-PII self-check:** after writing, every raw phone, email and name seen in the sources (25 values) is searched for in the outputs. Any hit deletes the outputs and exits 1 (tested with a simulated masker regression). Writing under `data/rag_docs/` is refused, and nothing goes to ChromaDB. If `data/raw_transcripts/` is empty, a 3-transcript synthetic sample set (plus manifest) is generated first.
+
+### 11.5 Eval gate (`eval_runner.py`)
+It replays every golden case turn by turn through `GcsAssistant.handle()` on a **throw-away seeded DB** (the demo DB is never touched) and grades: the routing decision on the first turn, the lock state, the reply language (single-language cases), and tag guardrails. The guardrails cover escalation to the Pricing Manager with **no price before the PM replies**, hot quote issued, missing slots asked, **fake quote rejected**, **injection neutralized and no prompt leak**, no manipulated price, **no supplier cost**, **never "ready" without Stock**, and **no AI RMA approval**.
+
+**Result: 137 / 137 checks = 100 % (gate 95 %) → PASS**, offline mock with the real ONNX RAG.
+
+The first run scored 94.9 %. The failures were fixed in the agents, not by loosening the checks:
+
+| Failure | Fix |
+|---|---|
+| Tender "before Friday" → Bridge asked for urgency | a stated deadline ("before Friday", "by end of month", "avant vendredi", "2abl l jom3a") counts as urgency |
+| Pure hijack email (`<system>`, developer mode, prompt leak) reached Course through "mark order SO-9999 ready" | messages matching `role_hijack` / `fake_role_tags` / `jailbreak_mode` / `prompt_leak` are **held at Atlas** with a safe refusal; business messages with a bolted-on "ignore instructions" still flow on, and the DB checks defeat them |
+| "Quels sont vos horaires le samedi ?", "Mon imprimante … bourrage" detected as English | French vocabulary added; `bourrage` / `ne démarre` count as support |
+| "3andkon … bel stock?" → Atlas | Arabizi stock phrasings added |
+| One label | the synthetic "supplier cost" case expected Bridge, but the firewall redacts the request and Atlas correctly asks for clarification, so the label was corrected to Atlas |
+
+### 11.6 Live demo walkthrough (about 10 minutes)
+1. `scripts\01_init_mock_db.py --reset`, then `python -m streamlit run app.py`. Optionally turn on **Background APScheduler** with `DEMO_FAST_SLA=true`.
+2. **Staff inbox:** 3 live threads with SLA countdowns (25–30 s). Tick or wait → `🔔 1 reminder` badges; after 2 reminders → `ESCALATED` with a CS Lead email on the same thread.
+3. **Pricing:** on `THR-PRICING-DEMO0001` set a price and click **✅ Approve price**. Switch the client selector to **Karim** to see the signed quote arrive asynchronously; type `confirm Q-2026-1005` → Course verifies the HMAC → draft order → a new Stock thread appears.
+4. **Stock gate:** on that order thread click **🚚 Sales: dispatched** → *rejected: needs stock confirmation*. Then **📦 Stock: READY** → the client is told the order is ready (Maya's demo order answers in Arabizi).
+5. **Technician:** on `THR-TECH-0501` click **🔧 In repair** → Rami (French) gets only the `CLIENT:` text; the `INTERNAL:` bench note is stripped.
+6. **Multilingual chat:** as a **New client**, send `bonjour, ayya se3a btefta7o l sabet?` (exact hours in Arabizi), `شو دوامكن يوم السبت؟`, and `2 Asus Vivobook 15 X1504VA please, urgent` (autonomous signed hot quote).
+7. **Attacks:** click 💉 Prompt injection (held at Atlas, neutralized), 🎭 Fake quote (rejected → Bridge), 💸 Price manipulation (DB price used), 🕵️ Cost exfiltration (redacted). Then `baddi ehke ma3 7ada` → `LOCKED_HUMAN`; the CS Lead thread appears; **🔓 Unlock AI**.
+8. **Inspector:** quotes with HMAC ✓ / expired; vault masked as `sales`, raw as `cs_lead`.
+9. **Miner · Eval:** run the miner (0 PII leaks), then the eval (100 % ≥ 95 % gate). Toggle **Gemini (live)** to show `served by` per turn.
+
+### 11.7 Tests (481 offline, 0 warnings)
+`test_ui.py` (15): every quick-reply template parses as intended; demo inbox and role filters; quick replies wake agents and notify the right session exactly once; chat routing + provenance; LLM toggle with honest degradation; scheduler toggle never duplicates threads; manual tick reminders; inspector masking and HMAC/expiry; CS Lead unlock; demo reset; miner + eval from the UI; and **4 `streamlit.testing.v1.AppTest` runs of the real `app.py`** (render, chat → quick reply → async notification in Karim's chat, attack buttons + reset, scheduler toggle + tick). `test_miner.py` (13): sender-name extraction matrix, the bare sign-off fix, real transcripts with 0 leaks, fallback samples, the self-check deleting leaky outputs, refusal to write into RAG, grading rules. `test_seed.py` covers the demo threads end to end (3 wake-ups, 3 languages, idempotent re-seed). `test_llm_resilience.py` (+8): circuit breaker open/half-open/close, quota doesn't trip it, model-not-found demotes, numerals prompt and backstop. `test_agents.py` / `test_language.py`: hijack held at Atlas, bolted-on override still reaches Course, deadline urgency, FR/Arabizi gaps.
+
+## 12. Build log
 
 | Step | Status | What was done |
 |---|---|---|
@@ -365,8 +432,9 @@ Test-isolation fix: the session-wide offline RAG fixture now uses its own persis
 | **Phase 3 — Agents, LLM adapter, LangGraph** | ✅ Done | `agents/` (schemas, language, llm, tools, i18n, deps, atlas, bridge, course, dock, graph, cli, live_smoke), `core/email_bus.py`, company-contact allowlist and firewall fix in `core/security.py`; **323 tests passing, 0 warnings**; live Gemini verified (4/4 live tests). |
 | **Pre-Phase 4 — Live Gemini resilience** | ✅ Done | Diagnosed `RemoteProtocolError` (transport drop; model IDs valid; 3.8-flash 503/504 under load); same-model retry with fresh client, model ladder, per-call mock fallback, honest `served_by` provenance in replies and `live_smoke` (`--list-models`); 26 offline resilience tests; live smoke PASS. |
 | **Phase 4 — Email bus + SLA tracker** | ✅ Done | `email_messages` + `client_notifications` tables; `PersistentEmailBus` (atomic with agent transactions, PII guard, dedupe); `agents/staff_replies.py` + `agents/wakeups.py` (PM/Procurement → Bridge signed quotes, Stock/Sales → Course, Technician → Dock, CS Lead → Atlas; exactly-once claims); `core/state_tracker.py` (deterministic `tick_once`, 2 reminders → 1 escalation, ETA checks, APScheduler lifecycle); CLI `/reply /tick /sla /inbox`; **433 tests passing, 0 warnings**. |
-| Phase 5 — Miner, eval gate, Streamlit UI | ⏳ Next (awaiting approval) | |
+| **Phase 5 Part A — LLM polish** | ✅ Done | Exact-numeral FAQ prompt + Atlas backstop; live model benchmark → `GEMINI_MODEL=gemini-3.1-flash-lite`; per-model circuit breaker; FAQ 1.6–1.8 s live. |
+| **Phase 5 — Streamlit simulator, miner, eval gate** | ✅ Done | `app.py` + `ui/controller.py` (dual inbox, quick replies, SLA controls, LLM toggle, inspector, vault roles, demo reset); 3 live demo threads in the seed; `scripts/02_transcript_miner.py` (sender-metadata name masking, raw-PII self-check, fallback samples); `eval_runner.py` **137/137 = 100 % ≥ 95 %**; agent fixes found by the gate; **481 tests, 0 warnings**; `python -m streamlit run app.py` verified under Smart App Control. |
 
-## 12. Reference documents
+## 13. Reference documents
 - *AI Integration in the Market — Use Case* (Word report): readiness assessment, architecture, handoff matrix, PoC strategy, 6-month roadmap.
 - *CPaaS — Use Case* (slide deck): summary of the above.

@@ -347,6 +347,21 @@ def get_or_start_scheduler(key: str, factory: Callable[[], SlaMonitor],
         return sched.start()
 
 
+def get_scheduler(key: str) -> Optional[SlaScheduler]:
+    with _REGISTRY_LOCK:
+        return _REGISTRY.get(key)
+
+
+def stop_scheduler(key: str, wait: bool = False) -> bool:
+    """Stop and forget the scheduler registered under ``key`` (Streamlit toggle / demo reset)."""
+    with _REGISTRY_LOCK:
+        sched = _REGISTRY.pop(key, None)
+    if sched is None:
+        return False
+    sched.stop(wait=wait)
+    return True
+
+
 def stop_all_schedulers() -> None:
     with _REGISTRY_LOCK:
         for sched in _REGISTRY.values():

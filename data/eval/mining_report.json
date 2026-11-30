@@ -1,0 +1,11 @@
+{
+  "transcripts": 13,
+  "generated_samples": false,
+  "golden_cases": 41,
+  "synthetic_cases": 28,
+  "messages": 47,
+  "arabizi_terms": 30,
+  "raw_pii_values_checked": 25,
+  "out_dir": "C:\\Users\\Bouly\\Desktop\\Masters II\\M510 - AI Selected Applications\\gcs_ai_poc\\data\\eval",
+  "pii_leak_count": 0
+}

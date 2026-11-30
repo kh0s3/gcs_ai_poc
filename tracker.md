@@ -4,9 +4,10 @@
 > Statuses: `TODO` · `IN_PROGRESS` · `DONE` · `BLOCKED`
 
 ## Current Position
-- **Phase:** Phase 4 — Persisted email bus, staff-reply wake-ups, APScheduler SLA monitor (+ Part A live Gemini resilience)
-- **State:** Part A + Phase 4 complete (**433 passed, 4 live deselected, 0 warnings** via `python -m pytest -q`; 8-run stress loop clean after the Chroma test-isolation fix; `python -m agents.live_smoke` → PASS), committed & pushed — **awaiting user approval for Phase 5**
-- **Exact next task:** Phase 5.1 — `scripts/02_transcript_miner.py` (mask with `known_names` from WA profile / email From:, fallback sample generation if `data/raw_transcripts/` is empty → golden eval JSONL), then 5.2 `eval_runner.py` (95 % gate), then 5.3 `app.py` using `GcsAssistant.from_env()`, `StaffReplyProcessor`, `get_or_start_scheduler()`, `sla_dashboard()`, `client_notifications()` / `mark_delivered()` (see Phase 4 notes below).
+- **Phase:** Phase 5 — Streamlit simulator, transcript miner, 95 % eval gate (+ Part A LLM polish) — **all planned phases complete**
+- **State:** **481 passed, 4 live deselected, 0 warnings** (`python -m pytest -q`); `eval_runner.py` 137/137 = 100 % (gate 95 %); `python -m agents.live_smoke` PASS; `python -m streamlit run app.py` health OK + live-Gemini AppTest drive OK; committed & pushed — **awaiting user review**
+- **Exact next task (optional extensions):** real channel adapters (WhatsApp Business API, Gmail API on the `EmailBus` contract, STT for voice notes); optional Gemini staff-reply parser behind the `*Decision` types; `eval_runner.py --live` on a quota-friendly schedule; move SQLite → PostgreSQL via `DATABASE_URL`.
+- **Launch:** `.venv\Scripts\python.exe scripts\01_init_mock_db.py --reset` then `.venv\Scripts\python.exe -m streamlit run app.py` (walkthrough: README §11.6).
 - **Working-dir rule:** everything runs from inside `gcs_ai_poc/` (`python -m …`); nothing may be written to the parent folder.
 
 ## Environment Facts (verified 2026-11-29, re-checked 2026-11-30)
@@ -141,13 +142,20 @@
 | 5A.4 | Circuit breaker | DONE | `CircuitBreaker` (process-wide `shared()`, `LLM_CIRCUIT_FAILURES`=2, `LLM_CIRCUIT_COOLDOWN_SECONDS`=180, half-open after cool-down, 429 never trips it, model-not-found trips it); demoted models are skipped and reported as `DEMOTED (circuit open Ns)` in provenance; `status()` for the UI |
 | 5A.5 | Tests + live | DONE | +8 tests (441 passed); `live_smoke` ×2 PASS, FAQ 1.6–1.8 s on 3.1-flash-lite, all checks 1–3 s, no fallback |
 
+| 5A.6 | Commit | DONE | `e231026` |
+
 ## Phase 5 — Miner, eval gate, Streamlit UI
-| # | Task | Status |
-|---|---|---|
-| 5.1 | `scripts/02_transcript_miner.py` | TODO |
-| 5.2 | `eval_runner.py` (95% gate) | TODO |
-| 5.3 | `app.py` dual-inbox simulator (+ 1-click Gemini/Mock toggle, 429 banner) | TODO |
-| 5.4 | Final README/tracker, commit, push | TODO |
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| 5.1 | Live-demo seed | DONE | `scripts/01_init_mock_db.py`: `seed_demo_actions()` (default on; `--no-demo-actions` for agent fixtures): `THR-PRICING-DEMO0001` (Karim, PM), `THR-ORDER-0301` (Maya, Stock), `THR-TECH-0501` (Rami, CCTV tech; ticket → WAITING_TECH) + sessions + request emails; idempotent; real `data/gcs_poc.db` re-seeded, checkpoints cleared |
+| 5.2 | Sender-metadata masking (logged issue 10) | DONE | `core.security.sender_known_names()` (display name + address local part, company/numeric mailboxes ignored); Atlas uses it for email senders; bare "Tarek" sign-off now masked |
+| 5.3 | `scripts/02_transcript_miner.py` | DONE | WA + email parsers, masked outputs to `data/eval/` (41 golden cases = 13 transcripts + 28 curated EN/FR/AR/Arabizi), Arabizi terms, raw-PII self-check (deletes outputs on any hit), refuses `data/rag_docs/`, fallback sample generation |
+| 5.4 | `eval_runner.py` | DONE | batch replay on throw-away seeded DB; route / lock / language / tag guardrails; first run 94.9 % → agent fixes (deadline urgency, hijack held at Atlas, FR vocab + `bourrage`, Arabizi stock) + 1 label correction (syn-28 supplier cost → atlas) → **137/137 = 100 %** (mock + real ONNX RAG) |
+| 5.5 | `ui/controller.py` | DONE | `DemoController` (LLM toggle/status, send, sessions, notifications, inbox+role filter, `QUICK_REPLIES` canonical templates, staff/custom replies, CS-Lead unlock via handoff thread, scheduler via registry, inspector views, vault by role, reset_demo, miner/eval); `core.state_tracker.get_scheduler/stop_scheduler` added |
+| 5.6 | `app.py` | DONE | sidebar (LLM radio + served-by + circuits, scheduler toggle, Tick, auto-refresh fragment, session selector/new client, guarded reset), client chat (badges, async notifications, samples, 4 attack buttons, voice mock STT, unlock), staff inbox (role filter, SLA/reminder/escalation badges, quick replies, custom reply, SLA table), inspector tab, miner/eval tab; `width="stretch"` (no deprecation warnings) |
+| 5.7 | Tests | DONE | `tests/test_ui.py` (15 incl. 4 AppTest), `tests/test_miner.py` (13), seed (+2), resilience (+8), agents (+3), language (+7) → **481 passed, 0 warnings** |
+| 5.8 | Real launch | DONE | `python -m streamlit run app.py --server.headless true` → `/_stcore/health` ok (SAC: nothing blocked); AppTest with real `.env`: Gemini live, Arabizi FAQ 4.5 s cold incl. exact numerals, PM quick reply OK; DB re-seeded afterwards |
+| 5.9 | Docs, commit, push | DONE | README §4/§5/§11 (Part A, seed, UI, miner, eval, **demo walkthrough §11.6**), tracker; see Commit Log |
 
 ---
 
@@ -171,6 +179,9 @@
 17. Seeded tickets/orders (Phase 1 seed) have no `pending_actions` row and no `session_id`; staff replies on them return `no_action`. Wake-ups apply to actions created by agents from Phase 4 on.
 18. Staff-reply parsing is deterministic (regex, EN/FR/some Arabizi). The Phase 5 1-click buttons should send the canonical templates (e.g. `APPROVED unit price USD 1450, valid 72h`, `READY for pickup`, `STATUS: IN_REPAIR\nCLIENT: ...\nINTERNAL: ...`). An optional Gemini parser can be added later behind the same `PricingDecision`/`StockDecision`/`TechDecision` types.
 19. Bodies of inbound staff emails pass through the PII guard: a staff member pasting a client's raw phone number into a reply sees it stored as `[PHONE_REDACTED]` (or the existing vault token).
+20. ~~Issue 10 (bare first-name sign-off)~~ — RESOLVED in Phase 5 (`sender_known_names`). ~~Issue 17 (seeded rows without actions)~~ — RESOLVED: the seed now creates live demo threads.
+21. Live latency variance: `gemini-3.1-flash-lite` usually answers the FAQ in 1.6–1.8 s but had one ~12 s `ReadTimeout` (fallback answered, check passed). In the app the circuit breaker demotes a stalling model after 2 failures. Optional: `LLM_TIMEOUT_SECONDS=8` in `.env` to cap single stalls (`.env.example` now ships 15).
+22. `data/eval/` (masked golden set, mined transcripts, Arabizi terms, reports) is committed: masked text only, verified by the miner's raw-PII self-check.
 
 ## Commit Log
 | Commit | Phase | Summary |

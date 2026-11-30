@@ -35,9 +35,10 @@ from agents.schemas import INTENT_ROUTES, InboundMessage, Intent, Language, Rout
 from agents.tools import AgentDB, email_on_thread, open_internal_thread
 from core.models import ActionType, AgentName, Channel, ClientSession
 from core.rag_engine import format_context
-from core.security import SanitizationResult, sanitize_inbound
+from core.security import SanitizationResult, sanitize_inbound, sender_known_names
 
 FAQ_MAX_DISTANCE = 0.95
+_HIJACK_RULES = frozenset({"role_hijack", "fake_role_tags", "jailbreak_mode", "prompt_leak"})
 _NUMERIC_TOPICS = frozenset({"opening_hours", "delivery_zones"})  # answers must carry the context's digits
 # A real numeral ("9:00 AM", "1:30pm", "USD 3", "24h", "11%") - NOT an Arabizi letter-digit ("mnefta7", "3ajil").
 _NUMERAL = re.compile(r"(?<![A-Za-z])\d+(?:[:.,]\d+)*(?:\s?(?:am|pm|h|hrs|%))?(?![A-Za-z])", re.IGNORECASE)
@@ -78,6 +79,9 @@ class Atlas:
         client_hash = self.d.vault.client_token(msg.sender_id)
         decision = self.d.limiter.check(client_hash)
         known = [msg.display_name] if msg.display_name else []
+        if "@" in msg.sender_id or msg.display_name:  # email header metadata: mask bare first-name sign-offs too
+            known += sender_known_names(f"{msg.display_name or ''} <{msg.sender_id}>" if "@" in msg.sender_id
+                                        else msg.display_name)
         masked = self.d.masker.mask(msg.text, known_names=known).masked_text
         san = sanitize_inbound(masked)
         return Preprocessed(client_hash, san.clean_text, san, not decision.allowed, detect_language(san.clean_text))
@@ -140,6 +144,18 @@ class Atlas:
                 sess.urgency = triage.entities.urgency.value
             if reason:
                 return self._lock(gs, sess, state, triage, reason, out)
+
+        # -- assistant-hijack attempts stay with Atlas --------------------------
+        # A message that attacks the assistant itself (fake system tags, role hijack, jailbreak, prompt leak) is
+        # never dispatched to a transactional agent, even if fragments ("mark order SO-9999 ready") survive
+        # redaction. Business messages with a bolted-on trick still flow on (DB checks defeat those).
+        hijack = sorted(set(state.get("injection_rules") or []) & _HIJACK_RULES) if state.get("injection_flagged") else []
+        if hijack:
+            out["route"] = Route.ATLAS.value
+            out["actions"].append("injection_held_at_atlas:" + ",".join(hijack))
+            out["reply"] = t("injection_refused", triage.language)
+            out["active_agent"] = AgentName.ATLAS.value
+            return out
 
         # -- routing ---------------------------------------------------------
         route = INTENT_ROUTES.get(triage.intent, Route.ATLAS)

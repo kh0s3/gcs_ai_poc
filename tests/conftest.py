@@ -108,7 +108,7 @@ def kb(tmp_path_factory):
 
 @pytest.fixture
 def seeded_db_url(db_url, seed_module) -> str:
-    seed_module.main(["--db-url", db_url, "--reset"])
+    seed_module.main(["--db-url", db_url, "--reset", "--no-demo-actions"])
     return db_url
 
 

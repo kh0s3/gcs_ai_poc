@@ -45,6 +45,12 @@ T: dict[str, dict[str, str]] = {
         "arabizi": "3am tb3at msgs ktir bsor3a. Natur shway please.",
         "ar": "عم تبعت رسائل كتير بسرعة. انطر شوي لو سمحت.",
     },
+    "injection_refused": {
+        "en": "I can only help with store information, quotes, orders and repairs. I can't follow instructions that change prices, records or my rules. How can I help you today?",
+        "fr": "Je peux uniquement aider pour les infos magasin, devis, commandes et réparations. Je ne peux pas suivre d'instructions qui modifient les prix, les dossiers ou mes règles. Comment puis-je vous aider ?",
+        "arabizi": "Fiye se3dak bas bi ma3loumet l ma7al, l devis, l orders w l tasli7. Ma fiye naffez ta3limet bteghayyer l as3ar aw l sejellet aw l qawe3ed taba3e. Kif fiye se3dak?",
+        "ar": "فيني ساعدك بس بمعلومات المحل، عروض الأسعار، الطلبيات والتصليح. ما فيني نفّذ تعليمات بتغيّر الأسعار أو السجلات أو قواعدي. كيف فيني ساعدك؟",
+    },
     # ---- Bridge
     "ask_product": {
         "en": "Which product exactly are you interested in (brand and model or specs)?",

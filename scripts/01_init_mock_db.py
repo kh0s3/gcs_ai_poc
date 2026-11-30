@@ -217,6 +217,94 @@ def seed_live_state(session: Session, clients: dict[str, str]) -> dict[str, int]
     return {"quotes": len(quotes), "draft_orders": len(orders), "tickets": len(tickets)}
 
 
+def _demo_session_id(client_hash: str, channel: str = "WHATSAPP") -> str:
+    return f"{channel.lower()}-{client_hash.lower()}"  # same default as GcsAssistant.handle()
+
+
+def seed_demo_actions(engine: Engine, clients: dict[str, str]) -> int:
+    """Live-demo starter set: 3 WAITING_INTERNAL actions + their request emails + client sessions.
+
+    Gives the Streamlit Staff Inbox something to reply to immediately (Pricing Manager, Stock,
+    CCTV technician). Idempotent: an action is only created if its thread has none yet.
+    Only masked tokens are written (CLIENT_xxxx); SLA deadlines follow DEMO_FAST_SLA.
+    """
+    from sqlmodel import select
+
+    from core.config import load_handoff_rules, load_staff_directory
+    from core.email_bus import InternalEmail, PersistentEmailBus
+    from core.models import (ActionStatus, ActionType, AgentName, Channel, ClientSession, EmailKind,
+                             PendingAction)
+
+    staff, rules = load_staff_directory(), load_handoff_rules()
+    bus = PersistentEmailBus(engine)
+    now = utcnow().replace(microsecond=0)
+    pm, proc, sales, stock = (staff.email_for(d) for d in ("pricing_manager", "procurement", "sales", "stock"))
+    demos = [
+        dict(key="karim", lang="en", action_type=ActionType.QUOTE_APPROVAL, agent=AgentName.BRIDGE,
+             dept="pricing_manager", to=[pm], cc=[proc], thread="THR-PRICING-DEMO0001",
+             subject=f"[QUOTE] Dell PowerEdge R250 x2 - {clients['karim']}",
+             body=(f"Quote request from client {clients['karim']} (masked).\n"
+                   "Item: Dell PowerEdge R250 [DELL-R250-E2314, Servers]\nQuantity: 2 | Urgency: urgent\n"
+                   "Stock: in stock: 1 | lead time: 21 days\nEscalation reasons: not_hot_model, quantity_above_stock\n\n"
+                   "Please reply on this thread with the approved unit price, total and validity (max 336 h). "
+                   "The client will not receive any number before your reply."),
+             payload={"sku": "DELL-R250-E2314", "item": "Dell PowerEdge R250", "quantity": 2, "urgency": "urgent",
+                      "reasons": ["not_hot_model", "quantity_above_stock"], "category": "Servers"},
+             ref=("quote_request", "DELL-R250-E2314")),
+        dict(key="maya", lang="arabizi", action_type=ActionType.ORDER_PREPARATION, agent=AgentName.COURSE,
+             dept="stock", to=[stock], cc=[proc, sales], thread="THR-ORDER-0301",
+             subject="[ORDER] SO-2026-0301 - APC Back-UPS BX1200MI x3",
+             body=(f"New draft order SO-2026-0301 from verified quote Q-2026-1004 (client {clients['maya']}, masked).\n"
+                   "Item: APC Back-UPS BX1200MI [APC-BX1200MI] x3\nStock at order time: available\n\n"
+                   "Stock team: please prepare and REPLY ON THIS THREAD when the order is ready for pickup/delivery.\n"
+                   "The client will not be told it is ready before your confirmation."),
+             payload={"order_id": "SO-2026-0301", "quote_id": "Q-2026-1004", "sku": "APC-BX1200MI", "quantity": 3,
+                      "expected_eta": (now + timedelta(days=2)).isoformat(), "in_stock": True,
+                      "product": "APC Back-UPS BX1200MI"},
+             ref=("order", "SO-2026-0301")),
+        dict(key="rami", lang="fr", action_type=ActionType.TECH_UPDATE, agent=AgentName.DOCK,
+             dept="technician", to=[TECH_EMAILS["cctv"]], cc=[], thread="THR-TECH-0501",
+             subject="[TICKET] T-2026-0501 - Hikvision NVR S/N FJ1122334",
+             body=(f"Support ticket T-2026-0501 for client {clients['rami']} (masked).\n"
+                   "Device: Hikvision DS-7608NXI-K2 [HIK-DS7608NXI-K2] | Category: Security\nSerial: FJ1122334\n"
+                   "Reported symptoms: NVR stopped detecting 3 of 8 cameras after a power cut\n\n"
+                   "Please reply on this thread with your diagnosis / next step. The client will not be told any "
+                   "repair status, replacement or RMA decision before your reply."),
+             payload={"ticket_id": "T-2026-0501", "serial": "FJ1122334", "sku": "HIK-DS7608NXI-K2",
+                      "category": "Security", "registry": "registry_found"},
+             ref=("ticket", "T-2026-0501")),
+    ]
+    created = 0
+    with Session(engine) as session:
+        for d in demos:
+            if d["action_type"] is ActionType.TECH_UPDATE:  # every run: seed_live_state re-merges the ticket
+                ticket = session.get(Ticket, "T-2026-0501")
+                ticket.status, ticket.email_thread_id = TicketStatus.WAITING_TECH, d["thread"]
+                session.add(ticket)
+            if session.exec(select(PendingAction).where(PendingAction.email_thread_id == d["thread"])).first():
+                continue
+            client = clients[d["key"]]
+            sid = _demo_session_id(client)
+            if session.get(ClientSession, sid) is None:
+                session.add(ClientSession(session_id=sid, client_hash=client, channel=Channel.WHATSAPP,
+                                          active_agent=d["agent"], detected_language=d["lang"]))
+            action = PendingAction(
+                client_hash=client, active_agent=d["agent"], action_type=d["action_type"], waiting_on_dept=d["dept"],
+                assigned_staff_email=d["to"][0], email_thread_id=d["thread"], created_at=now,
+                sla_deadline_at=now + rules.sla_window(d["action_type"]), status=ActionStatus.WAITING_INTERNAL)
+            action.set_payload({**d["payload"], "session_id": sid, "language": d["lang"], "cc": d["cc"]})
+            session.add(action)
+            session.flush()
+            bus.send(InternalEmail(
+                message_id=f"<demo-{d['thread'].lower()}@gcs-poc.example>", thread_id=d["thread"], to=d["to"],
+                cc=d["cc"], subject=d["subject"], body=d["body"], kind=EmailKind.REQUEST,
+                action_type=d["action_type"].value, action_id=action.action_id, client_hash=client, session_id=sid,
+                ref_type=d["ref"][0], ref_id=d["ref"][1], created_at=now), session=session)
+            created += 1
+        session.commit()
+    return created
+
+
 def table_counts(engine: Engine) -> dict[str, int]:
     from sqlalchemy import text
 
@@ -228,6 +316,8 @@ def main(argv: list[str] | None = None) -> dict[str, int]:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true", help="drop and recreate all tables first")
     parser.add_argument("--db-url", default=None, help="override DATABASE_URL")
+    parser.add_argument("--no-demo-actions", action="store_true",
+                        help="skip the 3 live-demo pending actions + emails (agent unit tests start from an empty queue)")
     args = parser.parse_args(argv)
 
     engine = create_db_engine(args.db_url)
@@ -245,6 +335,8 @@ def main(argv: list[str] | None = None) -> dict[str, int]:
         import_hot_models(session)
         seed_live_state(session, clients)
         session.commit()
+    if not args.no_demo_actions:
+        seed_demo_actions(engine, clients)
 
     counts = table_counts(engine)
     engine.dispose()

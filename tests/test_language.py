@@ -140,3 +140,22 @@ def test_ids_serials_and_price_claims():
 def test_classify_intent(text, intent):
     n = normalize_to_english(text)
     assert classify_intent(text, n, extract_entities(text, n), safety_signals(text)) is intent
+
+
+@pytest.mark.parametrize("text,lang,intent", [
+    ("Quels sont vos horaires le samedi ?", "fr", "FAQ"),
+    ("Mon imprimante HP fait un bourrage papier", "fr", "SUPPORT"),
+    ("3andkon Epson EcoTank L3250 bel stock?", "arabizi", "STOCK_CHECK"),
+])
+def test_phase5_language_and_intent_gaps(text, lang, intent):
+    from agents.llm import MockLLM
+
+    r = MockLLM().triage(text)
+    assert (r.language.value, r.intent.value) == (lang, intent)
+
+
+@pytest.mark.parametrize("text", ["before Friday", "by end of month", "avant vendredi", "2abl l jom3a"])
+def test_deadline_counts_as_stated_urgency(text):
+    from agents.language import extract_urgency
+
+    assert extract_urgency(f"proforma for 2 servers {text}") is not None

@@ -138,6 +138,8 @@ _FRENCH_WORDS = {
     "les", "mon", "ma", "mes", "votre", "vos", "commande", "devis", "combien", "prix", "merci", "monsieur",
     "madame", "société", "societe", "c'est", "ça", "voulez", "veux", "voudrais", "acheter", "livraison",
     "dans", "sur", "aussi", "très", "tres", "bien", "pressé", "presse", "facture", "délivrez",
+    "quels", "quel", "quelle", "quelles", "horaires", "samedi", "dimanche", "ouvert", "ouverte", "fermé", "fermez",
+    "imprimante", "fait", "sont", "êtes", "avez", "pouvez", "mais", "ordinateur", "écran", "panne",
 }
 
 
@@ -284,7 +286,11 @@ _WORD_NUMBERS = {
     "cinq": 5, "ten": 10, "3ashra": 10, "dix": 10,
 }
 _URGENT_RE = re.compile(r"(?i)3ajil|\bsari3\b|halla2|\blyom\b|\bl ?yom\b|\btoday\b|\basap\b|\burgent\b|\bnow\b|aujourd'hui|tout de suite|ضروري|اليوم|عاجل|right away|immediately")
-_NORMAL_RE = re.compile(r"(?i)mish\s*(?:mesta3jil|msta3jil|3ajil|مستعجل)|3a\s*mahlak|3a\s*ma[h7]lak|pas\s+press[ée]|no\s+rush|not\s+urgent|this\s+week|next\s+week|semaine\s+prochaine|dans\s+\d+\s+semaines|in\s+\d+\s+weeks|ما\s*في\s*عجلة|pas\s+urgent")
+_NORMAL_RE = re.compile(r"(?i)mish\s*(?:mesta3jil|msta3jil|3ajil|مستعجل)|3a\s*mahlak|3a\s*ma[h7]lak|pas\s+press[ée]|no\s+rush|not\s+urgent|this\s+week|next\s+week|semaine\s+prochaine|dans\s+\d+\s+semaines|in\s+\d+\s+weeks|ما\s*في\s*عجلة|pas\s+urgent"
+    # a stated deadline is a timeline, not "now": "before Friday", "by Monday", "avant vendredi", "2abl l jom3a"
+    r"|\b(?:before|by|until|no\s+later\s+than)\s+(?:next\s+|this\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|end\s+of\s+(?:the\s+)?(?:week|month))\b"
+    r"|\b(?:avant|d'ici)\s+(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|la\s+fin\s+du\s+mois)\b"
+    r"|\b(?:2abl|abl|9abl)\s+(?:l\s*|el\s*)?(?:jom3a|joma3|sabt|sabet|ahad|tnen|tlete|arb3a|khamis|e5er\s+l\s*shahr)\b")
 _DISCOUNT_RE = re.compile(r"(?i)discount|wholesale|reseller|bulk\s+price|price\s+match|remise|r[ée]duction|revendeur|prix\s+de\s+gros|5assem|khassem|jomle|jemle|سعر\s+جملة|installer\s+price|tender\s+price")
 _INSTALL_RE = re.compile(r"(?i)install(?:ation|er|ed)?|site\s+survey|cabling\s+labou?r|c[âa]blage|tarkib|tarkeeb|تركيب|commissioning|mounting")
 _PROFORMA_RE = re.compile(r"(?i)proforma|pro-forma|tender|appel d'offres?|credit\s+terms?|on\s+credit|deferred\s+(?:payment|check)|ngo|donor|bank\s+compliance|embassy")
@@ -399,10 +405,10 @@ _SUPPORT_RE = re.compile(
     r"ne s'allume|en panne|beep|bi zammer|red led|daw a7mar|overheat|flicker|cracked|dead|defect|faulty|fault|طافي|معطل|خربان|تصليح|كفالة|ضمان|"
     r"not detecting|no signal|replace (?:it|battery)|password reset|replace-battery|"
     r"\berror\b|paper jam|\bjam(?:med)?\b|not printing|keeps? restarting|restarts?\b|\bstuck\b|\bproblem\b|\bissue\b|"
-    r"meshkle|mushkile|probl[eè]me|ne marche|ne fonctionne|ma 3am yemshi|مشكلة"
+    r"meshkle|mushkile|probl[eè]me|ne marche|ne fonctionne|ma 3am yemshi|bourrage|ne d[ée]marre|مشكلة"
 )
 _PRICE_RE = re.compile(r"(?i)\bprice\b|how much|\bcost\b|\bquot(?:e|ation)\b|\bdevis\b|proforma|tender|\boffer\b|2adde|addech|b ?kam|combien|\bprix\b|سعر|as3ar|discount|remise")
-_STOCK_RE = re.compile(r"(?i)in stock|availability|available|do you have|fi menno|mawjoud|dispo|en stock|متوفر|موجود")
+_STOCK_RE = re.compile(r"(?i)in stock|availability|available|do you have|fi menno|mawjoud|dispo|en stock|bel stock|b(?:el|l)\s*mekhzan|3[ae]nd(?:kon|kom|kn)\b|fi\s+3[ae]nd(?:kon|kom)|متوفر|موجود")
 _GREETING_RE = re.compile(r"(?i)^\s*(?:hi|hello|hey|bonjour|bonsoir|salut|marhaba|mar7aba|kifak|kifik|salam|good (?:morning|evening)|مرحبا|السلام عليكم)\b[\s!.,]*(?:\w+[\s!.,]*){0,2}$")
 
 
