@@ -229,3 +229,27 @@ def test_app_scheduler_toggle_and_tick(app_env):
     assert not at.exception and "running" in _texts(at)
     at.toggle(key="sched_toggle").set_value(False).run()
     assert "stopped" in _texts(at)
+
+
+# ---------------------------------------------------------------- professional, emoji-free UI
+_EMOJI = __import__("re").compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u231A-\u23FF\u2190-\u21FF]")
+
+
+def test_ui_sources_and_labels_contain_no_emojis():
+    from ui.controller import ADVERSARIAL, QUICK_REPLIES, SAMPLE_MESSAGES, STAFF_ROLES
+
+    for rel in ("app.py", "ui/controller.py", "ui/__init__.py"):
+        text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        assert not _EMOJI.search(text), rel
+    labels = [q.label for qs in QUICK_REPLIES.values() for q in qs] + list(ADVERSARIAL) + list(SAMPLE_MESSAGES) \
+        + list(STAFF_ROLES)
+    assert all(not _EMOJI.search(label) for label in labels)
+
+
+def test_rendered_app_has_no_emojis(app_env):
+    at = _app().run()
+    at.chat_input(key="client_input").set_value("baddi ehke ma3 7ada").run()
+    rendered = [_texts(at)] + [b.label for b in at.button] + [e.label for e in at.expander] \
+        + [t.label for t in at.tabs] + [s.value for s in at.subheader] + [t.value for t in at.title]
+    assert not any(_EMOJI.search(x or "") for x in rendered)
+    assert "LOCKED_HUMAN" in _texts(at) and "[LOCKED]" in _texts(at)

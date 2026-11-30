@@ -17,10 +17,10 @@ from core.database import resolve_database_url
 from core.settings import get_env
 from ui.controller import ADVERSARIAL, SAMPLE_MESSAGES, STAFF_ROLES, DemoController
 
-st.set_page_config(page_title="GCS CPaaS Simulator", page_icon="🛰️", layout="wide")
+st.set_page_config(page_title="GCS CPaaS Simulator", layout="wide")
 
-AGENT_ICON = {"atlas": "🧭", "bridge": "🌉", "course": "📦", "dock": "🔧", "human": "🧑‍💼", "locked_human": "🔒",
-              "throttled": "⏱️", "client": "🙂"}
+AGENT_LABEL = {"atlas": "ATLAS", "bridge": "BRIDGE", "course": "COURSE", "dock": "DOCK", "human": "HUMAN",
+               "locked_human": "LOCKED", "throttled": "THROTTLED", "client": "CLIENT"}
 AGENT_COLOR = {"atlas": "blue", "bridge": "violet", "course": "orange", "dock": "green", "human": "red"}
 
 
@@ -50,10 +50,10 @@ def badge(text: str, color: str) -> str:
 
 # ================================================================= SIDEBAR
 with st.sidebar:
-    st.title("🛰️ GCS CPaaS Simulator")
+    st.title("GCS CPaaS Simulator")
     st.caption("Atlas · Bridge · Course · Dock  —  simulated WhatsApp / email + internal staff email")
 
-    st.subheader("🧠 LLM")
+    st.subheader("LLM")
     status = ctl.llm_status()
     choice = st.radio("Engine", ["Gemini (live)", "Mock (offline)"], horizontal=True, key="llm_choice",
                       index=0 if status["mode"] == "gemini" else 1)
@@ -64,13 +64,13 @@ with st.sidebar:
     st.markdown(badge(f"serving: {status['backend']}", "green" if status["mode"] == "gemini" else "gray")
                 + (" " + badge("FALLBACK", "red") if status["fallback_active"] else ""))
     if status["fallback_reason"]:
-        st.caption(f"⚠️ {status['fallback_reason'][:160]}")
+        st.caption(f"[WARN] {status['fallback_reason'][:160]}")
     if status["last_calls"]:
         st.caption("Last turn served by: " + " · ".join(status["last_calls"]))
     if status["circuits"]:
         st.caption("Circuit open (demoted): " + ", ".join(f"{m} {s:.0f}s" for m, s in status["circuits"].items()))
 
-    st.subheader("⏱️ SLA monitor")
+    st.subheader("SLA monitor")
     sched_on = st.toggle("Background APScheduler", value=ctl.scheduler_running(), key="sched_toggle")
     if sched_on != ctl.scheduler_running():
         ctl.set_scheduler(sched_on)
@@ -83,13 +83,13 @@ with st.sidebar:
                         f"{len(r.eta_checks)} ETA check(s), {len(r.inbound)} inbound")
     st.toggle("Auto-refresh every 3 s", value=False, key="auto_refresh")
 
-    st.subheader("👥 Client session")
+    st.subheader("Client session")
     if ss.get("pending_session"):  # set by "New client" on the previous run (widget keys can't change mid-run)
         ss.session_pick = ss.current = ss.pop("pending_session")
     labels = {sid: c.get("label") or f"{c.get('name') or c['sender']} · {c['channel']}" for sid, c in ss.clients.items()}
     ss.current = st.selectbox("Simulate as", list(labels), format_func=labels.get,
                               index=list(labels).index(ss.current) if ss.current in labels else 0, key="session_pick")
-    with st.expander("➕ New client"):
+    with st.expander("New client"):
         with st.form("new_client", clear_on_submit=True):
             phone = st.text_input("Phone or email", value=f"+961 70 {uuid.uuid4().int % 900 + 100} "
                                                           f"{uuid.uuid4().int % 900 + 100}")
@@ -102,7 +102,7 @@ with st.sidebar:
                 ss.pending_session = sid
                 st.rerun()
 
-    st.subheader("🧪 Demo data")
+    st.subheader("Demo data")
     confirm = st.checkbox("I want to wipe the demo DB", key="confirm_reset")
     if st.button("Reset / Seed live demo", key="reset_demo", disabled=not confirm, width="stretch"):
         counts = ctl.reset_demo()
@@ -122,7 +122,7 @@ chat = ss.chats.setdefault(sid, [])
 for n in ctl.pop_notifications(sid):  # async staff-reply wake-ups -> client chat
     chat.append({"role": "assistant", "agent": n.agent.value, "text": n.text, "meta": f"async · {n.kind}"})
 
-tab_sim, tab_db, tab_eval = st.tabs(["💬 Client ⇄ Staff", "🔐 DB · Security · Vault", "⛏️ Miner · Eval gate"])
+tab_sim, tab_db, tab_eval = st.tabs(["Client / Staff", "DB · Security · Vault", "Miner · Eval gate"])
 
 with tab_sim:
     left, right = st.columns([1, 1], gap="large")
@@ -132,18 +132,17 @@ with tab_sim:
         row = ctl.session_row(sid)
         locked = bool(row and row["ai_locked"])
         agent = (row or {}).get("agent", "atlas")
-        st.subheader(f"{'📧' if client['channel'] == 'EMAIL' else '🎙️' if client['channel'] == 'VOICE' else '💬'} "
-                     f"Client · {client.get('name') or client['sender']}")
+        st.subheader(f"Client ({client['channel'].title()}) · {client.get('name') or client['sender']}")
         st.markdown(" ".join([
             badge("LOCKED_HUMAN", "red") if locked else badge("ACTIVE", "green"),
-            badge(f"{AGENT_ICON.get(agent, '')} {agent.upper()}", AGENT_COLOR.get(agent, "gray")),
+            badge(f"{AGENT_LABEL.get(agent, agent.upper())}", AGENT_COLOR.get(agent, "gray")),
             badge(client["channel"], "gray"),
             badge((row or {}).get("language") or "lang ?", "blue"),
             badge(f"client {row['client']}", "gray") if row else "",
         ]))
         if locked:
-            st.caption(f"🔒 AI locked ({row['lock_reason']}) — a human (CS Lead) owns this conversation.")
-            if st.button("🔓 CS Lead: unlock AI", key="unlock"):
+            st.caption(f"[LOCKED] AI locked ({row['lock_reason']}) — a human (CS Lead) owns this conversation.")
+            if st.button("CS Lead: unlock AI", key="unlock"):
                 ss.flash.append(ctl.unlock_session(sid))
                 st.rerun()
 
@@ -160,10 +159,11 @@ with tab_sim:
                     st.caption("No messages yet — type below, or try a sample / attack button.")
             for m in chat:
                 if m["role"] == "user":
-                    with st.chat_message("user", avatar="🙂"):
+                    with st.chat_message("user"):
                         st.markdown(m["text"])
                 else:
-                    with st.chat_message("assistant", avatar=AGENT_ICON.get(m.get("agent", "atlas"), "🤖")):
+                    with st.chat_message("assistant"):
+                        st.caption(AGENT_LABEL.get(m.get("agent", "atlas"), "ASSISTANT"))
                         st.markdown(m["text"] or "_(AI silent — conversation is with a human)_")
                         if m.get("meta"):
                             st.caption(m["meta"])
@@ -174,7 +174,7 @@ with tab_sim:
                          session_id=sid)
             meta = [r.agent, r.route.value, r.language.value]
             if r.injection_flagged:
-                meta.append("⚠️ injection neutralized")
+                meta.append("[WARN] injection neutralized")
             if r.llm_calls:
                 meta.append(" · ".join(r.llm_calls) + (" (DEGRADED)" if r.llm_degraded else ""))
             chat.append({"role": "assistant", "agent": r.agent, "text": r.text, "meta": " | ".join(meta)})
@@ -190,7 +190,7 @@ with tab_sim:
             if cols[i % 2].button(label, key=f"attack_{i}", width="stretch"):
                 send(text)
                 st.rerun()
-        with st.expander("🎙️ Voice note (mock STT adapter)"):
+        with st.expander("Voice note (mock STT adapter)"):
             st.file_uploader("Voice note (.ogg/.mp3/.wav) — stored nowhere", type=["ogg", "mp3", "wav", "m4a"],
                              key="voice_file")
             transcript = st.text_input("Mock transcription (STT adapter output)", key="voice_text",
@@ -205,7 +205,7 @@ with tab_sim:
 
     # ------------------------------------------------------------ staff inbox
     with right:
-        st.subheader("📥 GCS staff inbox (internal email)")
+        st.subheader("GCS staff inbox (internal email)")
         c1, c2 = st.columns([2, 1])
         role = c1.selectbox("Mailbox", ["All"] + list(STAFF_ROLES), key="role_filter")
         show_closed = c2.toggle("Show closed", value=False, key="show_closed")
@@ -220,14 +220,14 @@ with tab_sim:
                 status_color = {"WAITING_INTERNAL": "orange", "ESCALATED": "red", "RESOLVED": "green"}.get(a["status"], "gray")
                 badges.append(badge(a["status"], status_color))
                 if a["status"] in ("WAITING_INTERNAL", "ESCALATED"):
-                    badges.append(badge(f"SLA {'⚠️ OVERDUE ' if secs < 0 else ''}{secs}s", "red" if secs < 0 else "gray"))
+                    badges.append(badge(f"SLA {'OVERDUE ' if secs < 0 else ''}{secs}s", "red" if secs < 0 else "gray"))
                 if a["reminders"]:
-                    badges.append(badge(f"🔔 {a['reminders']} reminder(s)", "orange"))
+                    badges.append(badge(f"{a['reminders']} REMINDER(S)", "orange"))
             with st.expander(f"{v.subject}  ·  {v.thread_id}", expanded=v.open and len(threads) <= 3):
                 st.markdown(" ".join(badges) + (f"  ·  waiting on **{a['waiting_on']}** ({a['assigned']})" if a else ""))
                 for m in v.messages:
-                    who = "🤖 AI" if m.direction == "outbound" else f"🧑 {m.sender}"
-                    st.markdown(f"**{who}** → {', '.join(m.to)}{' (cc ' + ', '.join(m.cc) + ')' if m.cc else ''}  "
+                    who = "AI" if m.direction == "outbound" else m.sender
+                    st.markdown(f"**{who}** -> {', '.join(m.to)}{' (cc ' + ', '.join(m.cc) + ')' if m.cc else ''}  "
                                 f"`{m.kind.value}` {('· ' + m.processing_result) if m.processing_result else ''}")
                     st.text(m.body)
                 if v.open:
@@ -253,7 +253,7 @@ with tab_sim:
                         ss.flash.append(f"Reply: {res.status} · {res.result}")
                         st.rerun()
 
-        st.markdown("##### ⏱️ SLA countdown")
+        st.markdown("##### SLA countdown")
         rows = ctl.sla_rows()
         if rows:
             st.dataframe([{k: r[k] for k in ("action_id", "type", "status", "waiting_on", "seconds_left", "reminders",
@@ -264,7 +264,7 @@ with tab_sim:
 
 # ================================================================= INSPECTOR
 with tab_db:
-    st.subheader("🔐 Live state · security · PII vault")
+    st.subheader("Live state · security · PII vault")
     st.caption("Business tables only ever hold masked tokens (CLIENT_xxxx). Raw PII lives in pii_vault and is "
                "revealed only through PIIVault.unmask() for the cs_lead / management roles.")
     st.markdown("**Quotes** — HMAC signature re-verified live; expiry checked in UTC (Course anti-fraud)")
@@ -287,7 +287,7 @@ with tab_db:
 
 # ================================================================= MINER / EVAL
 with tab_eval:
-    st.subheader("⛏️ Transcript miner & 95 % eval gate")
+    st.subheader("Transcript miner & 95 % eval gate")
     st.caption("Mines data/raw_transcripts/ (WhatsApp + email) -> masked golden_eval_dataset.jsonl + Arabizi terms. "
                "Sender metadata (WhatsApp profile, email From:) masks bare first-name sign-offs. Nothing goes to RAG.")
     c1, c2 = st.columns(2)

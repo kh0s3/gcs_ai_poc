@@ -5,7 +5,7 @@
 
 ## Current Position
 - **Phase:** Phase 5 — Streamlit simulator, transcript miner, 95 % eval gate (+ Part A LLM polish) — **all planned phases complete**
-- **State:** **481 passed, 4 live deselected, 0 warnings** (`python -m pytest -q`); `eval_runner.py` 137/137 = 100 % (gate 95 %); `python -m agents.live_smoke` PASS; `python -m streamlit run app.py` health OK + live-Gemini AppTest drive OK; committed & pushed — **awaiting user review**
+- **State:** **483 passed, 4 live deselected, 0 warnings** (UI de-emojified 2026-12-01) (`python -m pytest -q`); `eval_runner.py` 137/137 = 100 % (gate 95 %); `python -m agents.live_smoke` PASS; `python -m streamlit run app.py` health OK + live-Gemini AppTest drive OK; committed & pushed — **awaiting user review**
 - **Exact next task (optional extensions):** real channel adapters (WhatsApp Business API, Gmail API on the `EmailBus` contract, STT for voice notes); optional Gemini staff-reply parser behind the `*Decision` types; `eval_runner.py --live` on a quota-friendly schedule; move SQLite → PostgreSQL via `DATABASE_URL`.
 - **Launch:** `.venv\Scripts\python.exe scripts\01_init_mock_db.py --reset` then `.venv\Scripts\python.exe -m streamlit run app.py` (walkthrough: README §11.6).
 - **Working-dir rule:** everything runs from inside `gcs_ai_poc/` (`python -m …`); nothing may be written to the parent folder.
@@ -155,6 +155,7 @@
 | 5.6 | `app.py` | DONE | sidebar (LLM radio + served-by + circuits, scheduler toggle, Tick, auto-refresh fragment, session selector/new client, guarded reset), client chat (badges, async notifications, samples, 4 attack buttons, voice mock STT, unlock), staff inbox (role filter, SLA/reminder/escalation badges, quick replies, custom reply, SLA table), inspector tab, miner/eval tab; `width="stretch"` (no deprecation warnings) |
 | 5.7 | Tests | DONE | `tests/test_ui.py` (15 incl. 4 AppTest), `tests/test_miner.py` (13), seed (+2), resilience (+8), agents (+3), language (+7) → **481 passed, 0 warnings** |
 | 5.8 | Real launch | DONE | `python -m streamlit run app.py --server.headless true` → `/_stcore/health` ok (SAC: nothing blocked); AppTest with real `.env`: Gemini live, Arabizi FAQ 4.5 s cold incl. exact numerals, PM quick reply OK; DB re-seeded afterwards |
+| 5.10 | Emoji-free professional UI | DONE | `app.py` + `ui/controller.py`: all emojis/arrows replaced by plain labels & status words (ACTIVE, LOCKED_HUMAN, OVERDUE, REMINDER(S), [WARN], [LOCKED], agent names ATLAS/BRIDGE/COURSE/DOCK as captions instead of avatars, page icon removed); quick-reply/attack labels plain text; tests `test_ui_sources_and_labels_contain_no_emojis` + `test_rendered_app_has_no_emojis` (AppTest) → 483 passed |
 | 5.9 | Docs, commit, push | DONE | README §4/§5/§11 (Part A, seed, UI, miner, eval, **demo walkthrough §11.6**), tracker; see Commit Log |
 
 ---
