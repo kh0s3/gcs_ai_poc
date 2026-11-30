@@ -132,6 +132,15 @@
 | 4.11 | E2E smoke on a copy of the real DB | DONE | scratchpad copy + SqliteSaver: request → 2 reminders → CS Lead escalation → PM reply → `Q-2026-1005` → client notification; CLI `/reply ... tech` updates ticket |
 | 4.12 | README §9–§11, tracker, `.env.example`, commit, push | DONE | see Commit Log |
 
+## Phase 5 Part A — LLM polish (2026-12-01)
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| 5A.1 | FAQ numerals rule | DONE | `agents/llm.py` `FAQ_SYSTEM`: copy times/amounts/durations EXACTLY with Western digits in every language, never spell out, natural Arabizi `se3a` (never `sefe`), example sentence. RAG docs untouched (Saturday 1:30 PM is correct) |
+| 5A.2 | Deterministic backstop | DONE | `agents/atlas.py`: `opening_hours` / `delivery_zones` answers without a real numeral (`_NUMERAL` ignores Arabizi letter-digits like `mnefta7`, `3ajil`) → extractive context-only answer |
+| 5A.3 | Model benchmark (live, via adapter) | DONE | 3.5-flash 5–11 s + 504; 3.6/3.7/3.8-flash 503/504 (3.8 also 429); **2.5-flash / 2.5-flash-lite → ModelNotFound** (listed but not callable); **3.1-flash-lite 1–5 s**, 3.5-flash-lite ~1.3 s. → `GEMINI_MODEL=gemini-3.1-flash-lite` in `.env` (single line edited) + `.env.example`; `DEFAULT_MODEL` aligned; `.env.example` `LLM_TIMEOUT_SECONDS=15` |
+| 5A.4 | Circuit breaker | DONE | `CircuitBreaker` (process-wide `shared()`, `LLM_CIRCUIT_FAILURES`=2, `LLM_CIRCUIT_COOLDOWN_SECONDS`=180, half-open after cool-down, 429 never trips it, model-not-found trips it); demoted models are skipped and reported as `DEMOTED (circuit open Ns)` in provenance; `status()` for the UI |
+| 5A.5 | Tests + live | DONE | +8 tests (441 passed); `live_smoke` ×2 PASS, FAQ 1.6–1.8 s on 3.1-flash-lite, all checks 1–3 s, no fallback |
+
 ## Phase 5 — Miner, eval gate, Streamlit UI
 | # | Task | Status |
 |---|---|---|

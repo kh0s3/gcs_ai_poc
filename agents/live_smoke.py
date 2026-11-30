@@ -103,7 +103,7 @@ def main(argv=None) -> int:
           f"        {_served(call)}")
 
     print(f"Live models that actually answered: {', '.join(sorted(served))} | "
-          f"checks served by a fallback model: {degraded}")
+          f"checks served by a fallback model: {degraded} | open circuits: {g.breaker.status() or 'none'}")
     print("RESULT:", "PASS (all checks answered by a live Gemini model; mock never used)" if ok
           else "FAIL / CHECK OUTPUT")
     return 0 if ok else 1

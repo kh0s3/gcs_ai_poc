@@ -216,3 +216,124 @@ def test_gemini_api_key_alias(monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "alias-key")
     assert GeminiLLM().api_key == "alias-key"
+
+
+# ---------------------------------------------------------------- circuit breaker (Phase 5 Part A)
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def breaker_gemini(monkeypatch):
+    from agents.llm import CircuitBreaker
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("LLM_RETRY_BACKOFF_SECONDS", "0")
+    clock = FakeClock()
+    breaker = CircuitBreaker(threshold=2, cooldown_seconds=180, clock=clock)
+
+    def make(plan):
+        import langchain_google_genai
+
+        fake = FakeChatFactory(plan)
+        monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", fake)
+        return GeminiLLM(model="main-model", fast_model="fast-model", breaker=breaker), fake
+
+    return make, breaker, clock
+
+
+def test_circuit_opens_after_consecutive_504s_and_skips_the_stalling_model(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+    g, fake = make({"main-model": [SdkError(504, "DEADLINE_EXCEEDED")]})
+    for _ in range(2):  # two stalled FAQ turns
+        assert g.answer_faq("hours", Language.EN, "ctx").answer == "answer from fast-model"
+    assert fake.invokes.count("main-model") == 2 and not breaker.available("main-model")
+    fake.invokes.clear()
+    ans = g.answer_faq("hours", Language.EN, "ctx")  # third turn: no stall at all
+    assert ans.answer == "answer from fast-model" and fake.invokes == ["fast-model"]
+    assert g.last_call.degraded and "DEMOTED (circuit open 180s)" in g.last_call.label()
+    assert breaker.status() == {"main-model": 180.0}
+
+
+def test_circuit_half_opens_after_cooldown_and_closes_on_success(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+    g, fake = make({"main-model": [SdkError(503, "high demand"), SdkError(503, "high demand"), "ok"]})
+    g.transient_retries = 0
+    g.answer_faq("q", Language.EN, "ctx")
+    g.answer_faq("q", Language.EN, "ctx")
+    assert not breaker.available("main-model")
+    clock.t += 181
+    assert breaker.available("main-model")
+    assert g.answer_faq("q", Language.EN, "ctx").answer == "answer from main-model"
+    assert breaker.status() == {} and not g.last_call.degraded
+
+
+def test_single_failure_does_not_demote_and_success_resets_count(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+    g, fake = make({"main-model": [httpx.ReadTimeout("slow"), "ok", httpx.ReadTimeout("slow")]})
+    g.answer_faq("q", Language.EN, "ctx")
+    g.answer_faq("q", Language.EN, "ctx")  # success resets the streak
+    g.answer_faq("q", Language.EN, "ctx")
+    assert breaker.available("main-model")
+
+
+def test_missing_model_is_demoted(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+
+    class ModelNotFound(Exception):
+        pass
+
+    g, fake = make({"main-model": [ModelNotFound("GoogleModelNotFoundError: models/main-model")]})
+    g.answer_faq("q", Language.EN, "ctx")
+    g.answer_faq("q", Language.EN, "ctx")
+    assert not breaker.available("main-model")
+
+
+def test_quota_does_not_trip_the_breaker(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+    g, _ = make({"fast-model": [SdkError(429, "RESOURCE_EXHAUSTED")]})
+    for _ in range(3):
+        with pytest.raises(SdkError):
+            g.triage("hi")
+    assert breaker.available("fast-model")  # 429 is handled by the sticky mock fallback instead
+
+
+def test_all_models_demoted_still_tries_them(breaker_gemini):
+    make, breaker, clock = breaker_gemini
+    g, fake = make({})
+    for m in ("main-model", "fast-model"):
+        breaker.failure(m)
+        breaker.failure(m)
+    assert g.triage("hi").normalized_query_en == "hi from fast-model"
+
+
+# ---------------------------------------------------------------- FAQ numerals rule
+def test_faq_prompt_demands_exact_numerals():
+    from agents.llm import FAQ_SYSTEM
+
+    text = FAQ_SYSTEM.format(language="arabizi")
+    assert "EXACTLY" in text and "1:30 PM" in text and "se3a" in text and "never \"sefe\"" in text
+
+
+def test_spelled_out_hours_fall_back_to_extractive_digits(make_assistant, say):
+    from agents.llm import FallbackLLM, LLMBackend
+
+    class Wordy(LLMBackend):
+        name = "gemini"
+
+        def __init__(self):
+            self.mock = MockLLM()
+
+        def triage(self, masked_text, history=()):
+            return self.mock.triage(masked_text, history)
+
+        def answer_faq(self, question_en, language, context):
+            return FaqAnswer(answer="Nhar el sabt mnefta7 min sefet tesa la sefe w noss.", grounded=True)
+
+    a = make_assistant(llm=FallbackLLM(Wordy(), MockLLM()))
+    r = say("bonjour, ayya se3a btefta7o l sabet?", a=a)
+    assert "1:30" in r.text and "sefe" not in r.text, (r.triage or {}).get("faq_topic")

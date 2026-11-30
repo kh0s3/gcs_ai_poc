@@ -38,6 +38,9 @@ from core.rag_engine import format_context
 from core.security import SanitizationResult, sanitize_inbound
 
 FAQ_MAX_DISTANCE = 0.95
+_NUMERIC_TOPICS = frozenset({"opening_hours", "delivery_zones"})  # answers must carry the context's digits
+# A real numeral ("9:00 AM", "1:30pm", "USD 3", "24h", "11%") - NOT an Arabizi letter-digit ("mnefta7", "3ajil").
+_NUMERAL = re.compile(r"(?<![A-Za-z])\d+(?:[:.,]\d+)*(?:\s?(?:am|pm|h|hrs|%))?(?![A-Za-z])", re.IGNORECASE)
 _MONEY_OR_NUMBER = re.compile(r"\$\s?\d[\d,.]*|\b\d[\d,.]*\s?(?:usd|\$|%)|\b\d{2,}\b", re.IGNORECASE)
 _LIVE_TOPIC = re.compile(r"(?i)\b(price|quotation|in stock|availability|discount)\b")
 _TOPIC_QUERY_HINT = {
@@ -213,7 +216,10 @@ class Atlas:
             return t("faq_unknown", lang)
         context = format_context(chunks)
         answer = self.d.llm.answer_faq(query, lang, context)
-        if not self._grounded(answer.answer, context, answer.grounded):
+        # Backstop for the FAQ prompt's numerals rule: hours / delivery answers must keep the context's digits
+        # (an LLM once wrote "min sefet tesa ... la sefe w noss" for 9:00 AM - 1:30 PM).
+        spelled_out = triage.faq_topic in _NUMERIC_TOPICS and not _NUMERAL.search(answer.answer or "")
+        if spelled_out or not self._grounded(answer.answer, context, answer.grounded):
             answer = self._extractive.answer_faq(query, lang, context)  # deterministic, context-only
             if not answer.grounded or not answer.answer.strip():
                 return t("faq_unknown", lang)

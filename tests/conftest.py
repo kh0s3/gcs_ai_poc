@@ -39,6 +39,9 @@ def _test_secrets(monkeypatch):
     monkeypatch.setenv("PII_HASH_SALT", "unit-test-salt-0123456789")
     monkeypatch.delenv("QUOTE_SIGNING_KEY", raising=False)
     monkeypatch.setenv("LLM_MODE", "mock")
+    from agents.llm import CircuitBreaker
+
+    CircuitBreaker.shared().reset()  # the per-process breaker must not leak state between tests
 
 
 @pytest.fixture

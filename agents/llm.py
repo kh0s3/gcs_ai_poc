@@ -51,7 +51,7 @@ from core.settings import get_bool, get_env, get_int
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.1-flash-lite"  # 2026-12-01: 3.5-3.8 full Flash tier congested (503/504, 5-12 s)
 DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"
 
 
@@ -91,6 +91,81 @@ _TRANSPORT_CLASS_NAMES = frozenset({
 _TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
 _TRANSIENT_MARKERS = ("503", "502", "504", "unavailable", "overloaded", "high demand", "bad gateway",
                       "gateway timeout", "deadline_exceeded", "deadline exceeded", "server disconnected")
+
+
+class CircuitBreaker:
+    """Per-model circuit breaker shared by every GeminiLLM in the process (Streamlit reruns, scheduler).
+
+    ``LLM_CIRCUIT_FAILURES`` (default 2) consecutive transient failures (503/504/timeouts/dropped
+    sockets, or "model not found") open the circuit for ``LLM_CIRCUIT_COOLDOWN_SECONDS`` (default 180):
+    the model is skipped and the next one in the ladder answers immediately. After the cool-down one
+    trial call is allowed (half-open); a success closes the circuit, a failure re-opens it.
+    """
+
+    _shared: Optional["CircuitBreaker"] = None
+    _shared_lock = threading.Lock()
+
+    def __init__(self, threshold: Optional[int] = None, cooldown_seconds: Optional[float] = None,
+                 clock=time.monotonic):
+        self.threshold = max(1, threshold if threshold is not None else get_int("LLM_CIRCUIT_FAILURES", 2))
+        if cooldown_seconds is None:
+            try:
+                cooldown_seconds = float(get_env("LLM_CIRCUIT_COOLDOWN_SECONDS", "180"))
+            except ValueError:
+                cooldown_seconds = 180.0
+        self.cooldown = max(0.0, cooldown_seconds)
+        self.clock = clock
+        self._fails: dict[str, int] = {}
+        self._open_until: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    @classmethod
+    def shared(cls) -> "CircuitBreaker":
+        with cls._shared_lock:
+            if cls._shared is None:
+                cls._shared = cls()
+            return cls._shared
+
+    def available(self, model: str) -> bool:
+        with self._lock:
+            return self.clock() >= self._open_until.get(model, 0.0)
+
+    def remaining(self, model: str) -> float:
+        with self._lock:
+            return max(0.0, self._open_until.get(model, 0.0) - self.clock())
+
+    def failure(self, model: str) -> None:
+        with self._lock:
+            n = self._fails.get(model, 0) + 1
+            self._fails[model] = n
+            if n >= self.threshold:
+                self._open_until[model] = self.clock() + self.cooldown
+                log.warning("LLM circuit OPEN for %s (%d consecutive failures) -> demoted for %.0fs",
+                            model, n, self.cooldown)
+
+    def success(self, model: str) -> None:
+        with self._lock:
+            self._fails.pop(model, None)
+            self._open_until.pop(model, None)
+
+    def status(self) -> dict[str, float]:
+        """{model: seconds remaining} for open circuits (UI badge)."""
+        now = self.clock()
+        with self._lock:
+            return {m: round(t - now, 1) for m, t in self._open_until.items() if t > now}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._fails.clear()
+            self._open_until.clear()
+
+
+def _is_model_missing(exc: BaseException) -> bool:
+    for e in _chain(exc):
+        text = f"{type(e).__name__} {e}".lower()
+        if "modelnotfound" in text or "model not found" in text or _status(e) == 404:
+            return True
+    return False
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
@@ -253,14 +328,22 @@ FAQ_SYSTEM = """You are ATLAS for GCS Computer Pro. Answer the client's general 
 policy context provided. Reply in the client's language ({language}; for arabizi use Lebanese Arabizi in Latin
 letters, friendly tone). 1-4 short sentences. If the context does not contain the answer, set grounded=false and
 leave answer empty. NEVER state product prices, stock availability, quote/order/ticket status or warranty decisions,
-and never invent numbers that are not in the context."""
+and never invent numbers that are not in the context.
+
+NUMERALS (mandatory in every language, including Arabizi, Arabic and French): copy every time, amount, duration and
+count EXACTLY as written in the context, using Western digits and the same notation - e.g. "9:00 AM", "1:30 PM",
+"USD 3", "7 days", "24 h", "11%". Never spell numbers out as words ("tesa", "wa7de w noss", "neuf heures"), never
+convert to Arabic-Indic digits and never change AM/PM or the 12/24-hour format.
+Natural Lebanese Arabizi: "el se3a 9:00 AM" (se3a = hour/o'clock, never "sefe"), "nhar el sabt", "mn ... la ...".
+Example (arabizi): "Nhar el sabt mnefta7 mn el se3a 9:00 AM la el se3a 1:30 PM."""
 
 
 class GeminiLLM(LLMBackend):
     name = "gemini"
 
     def __init__(self, model: Optional[str] = None, fast_model: Optional[str] = None,
-                 temperature: Optional[float] = None, api_key: Optional[str] = None):
+                 temperature: Optional[float] = None, api_key: Optional[str] = None,
+                 breaker: Optional["CircuitBreaker"] = None):
         self.model = model or get_env("GEMINI_MODEL", DEFAULT_MODEL)
         self.fast_model = fast_model or get_env("GEMINI_FAST_MODEL", DEFAULT_FAST_MODEL)
         self.temperature = float(temperature if temperature is not None else get_env("LLM_TEMPERATURE", "0.1"))
@@ -275,6 +358,7 @@ class GeminiLLM(LLMBackend):
         self._clients: dict[tuple[str, str], object] = {}
         self._clients_lock = threading.Lock()
         self._local = threading.local()
+        self.breaker = breaker or CircuitBreaker.shared()
         # Gemini 3.x models use fixed sampling; langchain warns that `temperature` is ignored. Harmless.
         warnings.filterwarnings("ignore", message=r".*uses fixed sampling defaults.*", category=UserWarning)
 
@@ -309,11 +393,18 @@ class GeminiLLM(LLMBackend):
         ladder = list(dict.fromkeys(m for m in models if m))
         attempts: list[str] = []
         last_exc: Optional[BaseException] = None
-        for model in ladder:
+        # Circuit breaker: skip models that failed repeatedly (503/504/timeouts) during their cool-down,
+        # so a congested primary costs one stall per cool-down instead of one per chat turn.
+        live = [m for m in ladder if self.breaker.available(m)]
+        for m in ladder:
+            if m not in live:
+                attempts.append(f"{m}: DEMOTED (circuit open {self.breaker.remaining(m):.0f}s)")
+        for model in live or ladder:  # every model demoted -> try them anyway (better than no answer)
             for attempt in range(1 + self.transient_retries):
                 try:
                     out = self._structured(model, schema).invoke(messages)
                     out = out if isinstance(out, schema) else schema.model_validate(out)
+                    self.breaker.success(model)
                     self._local.last_call = LLMCall(task=task, served_by=model, requested=ladder[0], attempts=attempts)
                     if attempts:
                         log.warning("LLM %s served by %s after: %s", task, model, "; ".join(attempts))
@@ -331,6 +422,8 @@ class GeminiLLM(LLMBackend):
                     retry_same = (is_transient_error(exc) and not is_timeout_error(exc)
                                   and attempt < self.transient_retries)
                     if not retry_same:
+                        if is_transient_error(exc) or is_timeout_error(exc) or _is_model_missing(exc):
+                            self.breaker.failure(model)
                         break  # non-transient (bad model id, schema...) or timeout -> next model in the ladder
                     time.sleep(self.backoff_seconds * (attempt + 1))
         self._local.last_call = LLMCall(task=task, served_by="none", requested=ladder[0], attempts=attempts)
