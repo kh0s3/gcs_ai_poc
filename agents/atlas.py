@@ -218,7 +218,9 @@ class Atlas:
             if not answer.grounded or not answer.answer.strip():
                 return t("faq_unknown", lang)
             return f"{t('faq_intro', lang)}\n{answer.answer}"
-        if self.d.llm.name == "mock":
+        last = getattr(self.d.llm, "last_call", None)
+        served_by = last.served_by if last is not None else self.d.llm.name
+        if served_by == "mock":  # extractive bullets (deliberate mock or per-call fallback) need the intro line
             return f"{t('faq_intro', lang)}\n{answer.answer}"
         return answer.answer
 

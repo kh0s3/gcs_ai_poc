@@ -125,6 +125,8 @@ class GcsAssistant:
         pre = self.atlas.preprocess(msg)
         session_id = msg.session_id or f"{msg.channel.value.lower()}-{pre.client_hash.lower()}"
         llm = self.deps.llm
+        if hasattr(llm, "begin_turn"):
+            llm.begin_turn()
         if pre.throttled:
             return AgentReply(session_id=session_id, client_hash=pre.client_hash, route=Route.THROTTLED, agent="atlas",
                               text=t("throttled", pre.language_hint), language=pre.language_hint,
@@ -154,4 +156,12 @@ class GcsAssistant:
             injection_flagged=pre.sanitization.is_injection,
             llm_backend=llm.name,
             llm_fallback_active=llm.fallback_active,
+            **_llm_provenance(llm),
         )
+
+
+def _llm_provenance(llm: Any) -> dict[str, Any]:
+    """Which model really served each LLM call of this turn (honest reporting for CLI / Streamlit)."""
+    trace = llm.turn_trace() if hasattr(llm, "turn_trace") else []
+    return {"llm_calls": [f"{c.task}={c.label()}" for c in trace],
+            "llm_degraded": any(c.degraded for c in trace)}

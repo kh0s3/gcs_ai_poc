@@ -101,10 +101,20 @@
 | 3.7 | CLI + conversation tests | DONE | `agents/cli.py` (`--mock --script --db-url --checkpoint-db`, `/emails`, `/state`); tests: `test_language.py`, `test_llm.py`, `test_tools.py`, `test_agents.py` → **323 passed, 0 warnings** |
 | 3.8 | README §5 / §7.6–7.7 / §8, tracker, `.env.example` (`LLM_TIMEOUT_SECONDS`, `GEMINI_EMBEDDING_MODEL`), commit, push | DONE | see Commit Log |
 
+## Part A (pre-Phase 4) — Live Gemini resilience (2026-12-01)
+| # | Task | Status | Notes / Files |
+|---|---|---|---|
+| A.1 | Diagnose `live_smoke` `RemoteProtocolError` | DONE | Both `.env` model IDs **exist** on the key (listed via `models.list()`); no rename needed. `gemini-3.8-flash` (also 3.7/3.6) currently returns **503 high demand / 504 DEADLINE_EXCEEDED** (one raw call hung 220 s); `gemini-3.5-flash-lite` answers in ~0.5 s. The `RemoteProtocolError` was a transport drop on the first (cold) connection — not reproducible in 4 later runs; old adapter only retried 503 on FAQ, so a raw httpx error in triage escaped |
+| A.2 | Resilience ladder in `agents/llm.py` | DONE | `GeminiLLM._invoke`: same-model retry ×`LLM_TRANSIENT_RETRIES` (1) after `LLM_RETRY_BACKOFF_SECONDS` (0.5) for transport errors + 500/502/503 (dead socket ⇒ cached client dropped ⇒ fresh HTTP pool); timeouts/504 skip straight to the next model; then GEMINI_MODEL ⇄ GEMINI_FAST_MODEL (triage: fast→main, FAQ: main→fast); 429 raised immediately (sticky mock in `FallbackLLM`); non-quota failures → mock for that call only. Classifiers walk the `__cause__/__context__` chain (`is_transport_error`, `is_timeout_error`, `is_transient_error`, `error_kind`). `GEMINI_API_KEY` accepted as alias of `GOOGLE_API_KEY` |
+| A.3 | Honest provenance | DONE | `LLMCall(task, served_by, requested, attempts)`; `FallbackLLM.begin_turn()/turn_trace()/last_call` (thread-local); `AgentReply.llm_calls` + `llm_degraded`; CLI prints them; Atlas decides "mock answer" from `last_call.served_by` (was backend name) |
+| A.4 | `agents/live_smoke.py` | DONE | prints `served_by=<model>` per check and `[FALLBACK from … failed: …]`; `--list-models`; continues after a transient failure; mock never used |
+| A.5 | Tests `tests/test_llm_resilience.py` | DONE | **RemoteProtocolError** retry w/ fresh client, wrapped-cause detection, status matrix, 404→fast w/o retry, timeout/504 skip, 429 not retried, ladder exhausted notes, end-to-end agent turn survives drops; `test_llm.py` 503 test updated (1 same-model retry) |
+| A.6 | Verify | DONE | `python -m pytest -q` → 349 passed, 0 warnings; `python -m agents.live_smoke` → PASS (triage on 3.5-flash-lite; FAQ fell back 3.8-flash 504 → 3.5-flash-lite) |
+
 ## Phase 4 — Email bus + SLA tracker
 | # | Task | Status |
 |---|---|---|
-| 4.1 | Persistent `EmailBus` + inbound staff-reply handler waking Bridge / Course / Dock (interface + in-memory bus already in `core/email_bus.py`) | TODO |
+| 4.1 | Persistent `EmailBus` + inbound staff-reply handler waking Bridge / Course / Dock (interface + in-memory bus already in `core/email_bus.py`) | IN_PROGRESS |
 | 4.2 | `core/state_tracker.py` + APScheduler | TODO |
 | 4.3 | Async wake-up tests (fast SLA) | TODO |
 | 4.4 | README/tracker, commit, push | TODO |

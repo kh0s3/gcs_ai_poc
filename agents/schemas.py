@@ -131,6 +131,10 @@ class AgentReply(BaseModel):
     injection_flagged: bool = False
     llm_backend: str = "mock"
     llm_fallback_active: bool = False
+    # provenance of every LLM call in this turn, e.g. ["triage=gemini-3.5-flash-lite",
+    # "answer_faq=gemini-3.5-flash-lite (fallback from gemini-3.8-flash: gemini-3.8-flash: HTTP 503; ...)"]
+    llm_calls: list[str] = Field(default_factory=list)
+    llm_degraded: bool = False  # any call this turn was not served by the model that was asked first
 
 
 # --------------------------------------------------------------------------

@@ -126,6 +126,7 @@ def test_overloaded_main_model_retries_on_fast_model(monkeypatch):
     from agents.llm import is_overloaded_error
 
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("LLM_RETRY_BACKOFF_SECONDS", "0")
     g = GeminiLLM(model="main-model", fast_model="fast-model")
     used: list[str] = []
 
@@ -140,5 +141,7 @@ def test_overloaded_main_model_retries_on_fast_model(monkeypatch):
             return FaqAnswer(answer="ok", grounded=True)
 
     monkeypatch.setattr(g, "_structured", lambda model, schema: Fake(model))
-    assert g.answer_faq("q", Language.EN, "ctx").answer == "ok" and used == ["main-model", "fast-model"]
+    assert g.answer_faq("q", Language.EN, "ctx").answer == "ok"
+    assert used == ["main-model", "main-model", "fast-model"]  # 1 same-model retry, then the fast model
+    assert g.last_call.served_by == "fast-model" and g.last_call.degraded
     assert is_overloaded_error(RuntimeError("503 UNAVAILABLE")) and not is_overloaded_error(RuntimeError("429"))

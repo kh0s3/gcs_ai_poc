@@ -10,6 +10,16 @@ Configuration (``.env``):
     GEMINI_FAST_MODEL=gemini-3.5-flash-lite      LLM_TEMPERATURE=0.1
     LLM_AUTO_FALLBACK_ON_429=true  -> on HTTP 429 / quota errors switch (sticky) to the mock
     LLM_TIMEOUT_SECONDS=30
+    LLM_TRANSIENT_RETRIES=1        -> same-model retries on transport drops / 5xx (fresh HTTP client)
+    LLM_RETRY_BACKOFF_SECONDS=0.5
+    GOOGLE_API_KEY (or GEMINI_API_KEY as an alias)
+
+Resilience ladder for every Gemini call (``GeminiLLM._invoke``):
+    model A, retried once on a transient error (dropped socket -> brand-new client)
+      -> model B (GEMINI_MODEL <-> GEMINI_FAST_MODEL)
+      -> raise -> FallbackLLM answers that call from the mock (429/quota: sticky mock)
+Every call records which model really answered (:class:`LLMCall`) so agent replies and
+``python -m agents.live_smoke`` never claim a model that did not serve the request.
 
 The test suite always uses ``LLM_MODE=mock`` (offline, deterministic, free).
 Guardrails never depend on the LLM: Atlas merges LLM triage with deterministic
@@ -21,9 +31,11 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 import warnings
 from abc import ABC, abstractmethod
-from typing import Optional, Sequence
+from dataclasses import dataclass, field
+from typing import Iterator, Optional, Sequence
 
 from agents.language import (
     classify_intent,
@@ -41,6 +53,119 @@ log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"
+
+
+@dataclass
+class LLMCall:
+    """Provenance of one task-level LLM call (who really answered, and what failed on the way)."""
+
+    task: str                      # "triage" | "answer_faq"
+    served_by: str                 # actual model id, or "mock"
+    requested: str                 # first model in the ladder ("mock" when the mock was the plan)
+    attempts: list[str] = field(default_factory=list)   # "model: ErrorKind" per failed attempt
+    fallback_reason: Optional[str] = None
+
+    @property
+    def degraded(self) -> bool:
+        return self.served_by != self.requested
+
+    def label(self) -> str:
+        if not self.degraded:
+            return self.served_by
+        return f"{self.served_by} (fallback from {self.requested}: {'; '.join(self.attempts) or self.fallback_reason})"
+
+
+# --------------------------------------------------------------------------
+# Error classification
+# --------------------------------------------------------------------------
+_QUOTA_MARKERS = ("429", "resource_exhausted", "resourceexhausted", "quota", "rate limit", "ratelimit", "too many requests")
+# Transport-level failures (httpx / httpcore / http.client / aiohttp / OS), matched on class names in the MRO of every
+# exception in the cause/context chain, so wrapped SDK errors are recognised too.
+_TRANSPORT_CLASS_NAMES = frozenset({
+    "TransportError", "NetworkError", "TimeoutException", "RemoteProtocolError", "LocalProtocolError",
+    "ProtocolError", "ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout",
+    "ReadError", "WriteError", "CloseError", "RemoteDisconnected", "IncompleteRead",
+    "ServerDisconnectedError", "ClientConnectionError", "ConnectionError", "ConnectionResetError",
+    "ConnectionAbortedError", "BrokenPipeError", "TimeoutError",
+})
+_TRANSIENT_STATUS = frozenset({500, 502, 503, 504})
+_TRANSIENT_MARKERS = ("503", "502", "504", "unavailable", "overloaded", "high demand", "bad gateway",
+                      "gateway timeout", "deadline_exceeded", "deadline exceeded", "server disconnected")
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
+
+
+def _status(exc: BaseException) -> Optional[int]:
+    for attr in ("code", "status_code", "status"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int):
+            return val
+    resp = getattr(exc, "response", None)
+    val = getattr(resp, "status_code", None)
+    return val if isinstance(val, int) else None
+
+
+def is_quota_error(exc: BaseException) -> bool:
+    for e in _chain(exc):
+        text = f"{type(e).__name__} {e}".lower()
+        if any(m in text for m in _QUOTA_MARKERS) or _status(e) == 429:
+            return True
+    return False
+
+
+def is_transport_error(exc: BaseException) -> bool:
+    """Socket/HTTP-protocol level failure: dropped keep-alive, reset, connect/read timeout."""
+    return any(c.__name__ in _TRANSPORT_CLASS_NAMES for e in _chain(exc) for c in type(e).__mro__)
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """Client timeout or server-side deadline (HTTP 504 / DEADLINE_EXCEEDED): retrying the same model only doubles
+    the wait (observed live: 2 x ~29 s on an overloaded gemini-3.8-flash), so the ladder moves to the next model."""
+    for e in _chain(exc):
+        if any("Timeout" in c.__name__ for c in type(e).__mro__) or _status(e) == 504:
+            return True
+        text = str(e).lower()
+        if "deadline_exceeded" in text or "deadline exceeded" in text or "gateway timeout" in text:
+            return True
+    return False
+
+
+def is_overloaded_error(exc: BaseException) -> bool:
+    """Transient server-side failure (HTTP 500/502/503/504, UNAVAILABLE, high demand) - not a quota problem."""
+    if is_quota_error(exc):
+        return False
+    for e in _chain(exc):
+        if _status(e) in _TRANSIENT_STATUS:
+            return True
+        text = f"{type(e).__name__} {e}".lower()
+        if any(m in text for m in _TRANSIENT_MARKERS):
+            return True
+    return False
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    return not is_quota_error(exc) and (is_transport_error(exc) or is_overloaded_error(exc))
+
+
+def error_kind(exc: BaseException) -> str:
+    if is_quota_error(exc):
+        return "429/QUOTA"
+    for e in _chain(exc):
+        if _status(e) in _TRANSIENT_STATUS:
+            return f"HTTP {_status(e)}"
+    if is_transport_error(exc):
+        names = [type(e).__name__ for e in _chain(exc) if any(c.__name__ in _TRANSPORT_CLASS_NAMES for c in type(e).__mro__)]
+        return names[0] if names else type(exc).__name__
+    if is_overloaded_error(exc):
+        return "HTTP 503"
+    return type(exc).__name__
 
 
 class LLMBackend(ABC):
@@ -139,64 +264,96 @@ class GeminiLLM(LLMBackend):
         self.model = model or get_env("GEMINI_MODEL", DEFAULT_MODEL)
         self.fast_model = fast_model or get_env("GEMINI_FAST_MODEL", DEFAULT_FAST_MODEL)
         self.temperature = float(temperature if temperature is not None else get_env("LLM_TEMPERATURE", "0.1"))
-        self.api_key = api_key or get_env("GOOGLE_API_KEY")
+        self.api_key = api_key or get_env("GOOGLE_API_KEY") or get_env("GEMINI_API_KEY")
         if not self.api_key or self.api_key.startswith("your-"):
-            raise RuntimeError("GOOGLE_API_KEY is not set (use LLM_MODE=mock for offline runs)")
+            raise RuntimeError("GOOGLE_API_KEY / GEMINI_API_KEY is not set (use LLM_MODE=mock for offline runs)")
+        self.transient_retries = max(0, get_int("LLM_TRANSIENT_RETRIES", 1))
+        try:
+            self.backoff_seconds = max(0.0, float(get_env("LLM_RETRY_BACKOFF_SECONDS", "0.5")))
+        except ValueError:
+            self.backoff_seconds = 0.5
         self._clients: dict[tuple[str, str], object] = {}
+        self._clients_lock = threading.Lock()
+        self._local = threading.local()
         # Gemini 3.x models use fixed sampling; langchain warns that `temperature` is ignored. Harmless.
         warnings.filterwarnings("ignore", message=r".*uses fixed sampling defaults.*", category=UserWarning)
 
+    @property
+    def last_call(self) -> Optional[LLMCall]:
+        """Provenance of the last call made by *this thread*."""
+        return getattr(self._local, "last_call", None)
+
     def _structured(self, model: str, schema):
         key = (model, schema.__name__)
-        if key not in self._clients:
-            from langchain_google_genai import ChatGoogleGenerativeAI
+        with self._clients_lock:
+            if key not in self._clients:
+                from langchain_google_genai import ChatGoogleGenerativeAI
 
-            chat = ChatGoogleGenerativeAI(
-                model=model,
-                temperature=self.temperature,
-                google_api_key=self.api_key,
-                max_retries=0,  # fail fast on 429 so the fallback can kick in instead of burning quota
-                timeout=get_int("LLM_TIMEOUT_SECONDS", 30),
-            )
-            self._clients[key] = chat.with_structured_output(schema)
-        return self._clients[key]
+                chat = ChatGoogleGenerativeAI(
+                    model=model,
+                    temperature=self.temperature,
+                    google_api_key=self.api_key,
+                    max_retries=0,  # we own the retry policy (fail fast on 429, controlled retries on transients)
+                    timeout=get_int("LLM_TIMEOUT_SECONDS", 30),
+                )
+                self._clients[key] = chat.with_structured_output(schema)
+            return self._clients[key]
+
+    def _drop_clients(self, model: str) -> None:
+        """Forget cached clients for ``model`` so the next attempt opens a brand-new HTTP connection pool."""
+        with self._clients_lock:
+            for key in [k for k in self._clients if k[0] == model]:
+                del self._clients[key]
+
+    def _invoke(self, task: str, models: Sequence[str], schema, messages):
+        ladder = list(dict.fromkeys(m for m in models if m))
+        attempts: list[str] = []
+        last_exc: Optional[BaseException] = None
+        for model in ladder:
+            for attempt in range(1 + self.transient_retries):
+                try:
+                    out = self._structured(model, schema).invoke(messages)
+                    out = out if isinstance(out, schema) else schema.model_validate(out)
+                    self._local.last_call = LLMCall(task=task, served_by=model, requested=ladder[0], attempts=attempts)
+                    if attempts:
+                        log.warning("LLM %s served by %s after: %s", task, model, "; ".join(attempts))
+                    return out
+                except Exception as exc:  # noqa: BLE001 - provider SDKs raise many types
+                    if is_quota_error(exc):
+                        attempts.append(f"{model}: 429/QUOTA")
+                        self._local.last_call = LLMCall(task=task, served_by="none", requested=ladder[0],
+                                                        attempts=attempts)
+                        raise  # FallbackLLM switches to the mock (sticky); don't burn more quota
+                    last_exc = exc
+                    attempts.append(f"{model}: {error_kind(exc)}")
+                    if is_transport_error(exc):
+                        self._drop_clients(model)  # the pooled socket is dead -> fresh client next time
+                    retry_same = (is_transient_error(exc) and not is_timeout_error(exc)
+                                  and attempt < self.transient_retries)
+                    if not retry_same:
+                        break  # non-transient (bad model id, schema...) or timeout -> next model in the ladder
+                    time.sleep(self.backoff_seconds * (attempt + 1))
+        self._local.last_call = LLMCall(task=task, served_by="none", requested=ladder[0], attempts=attempts)
+        assert last_exc is not None
+        last_exc.add_note("gemini ladder exhausted: " + "; ".join(attempts))
+        raise last_exc
 
     def triage(self, masked_text: str, history: Sequence[str] = ()) -> TriageResult:
         recent = "\n".join(history[-6:]) if history else "(none)"
         user = f"Recent masked conversation:\n{recent}\n\nNew message:\n{wrap_untrusted(masked_text)}"
-        out = self._structured(self.fast_model, TriageResult).invoke([("system", TRIAGE_SYSTEM), ("human", user)])
-        return out if isinstance(out, TriageResult) else TriageResult.model_validate(out)
+        return self._invoke("triage", [self.fast_model, self.model], TriageResult,
+                            [("system", TRIAGE_SYSTEM), ("human", user)])
 
     def answer_faq(self, question_en: str, language: Language, context: str) -> FaqAnswer:
         system = FAQ_SYSTEM.format(language=language.value)
         user = f"Policy context:\n{context}\n\nClient question (English normalized):\n{wrap_untrusted(question_en)}"
-        messages = [("system", system), ("human", user)]
-        try:
-            out = self._structured(self.model, FaqAnswer).invoke(messages)
-        except Exception as exc:  # noqa: BLE001
-            if not is_overloaded_error(exc) or self.fast_model == self.model:
-                raise
-            log.warning("%s overloaded (503) -> retrying FAQ on %s", self.model, self.fast_model)
-            out = self._structured(self.fast_model, FaqAnswer).invoke(messages)
-        return out if isinstance(out, FaqAnswer) else FaqAnswer.model_validate(out)
+        return self._invoke("answer_faq", [self.model, self.fast_model], FaqAnswer,
+                            [("system", system), ("human", user)])
 
 
 # --------------------------------------------------------------------------
 # Auto-fallback wrapper
 # --------------------------------------------------------------------------
-_QUOTA_MARKERS = ("429", "resource_exhausted", "resourceexhausted", "quota", "rate limit", "ratelimit", "too many requests")
-
-
-def is_overloaded_error(exc: BaseException) -> bool:
-    """Transient server-side overload (HTTP 503 / UNAVAILABLE) - not a quota problem."""
-    text = f"{type(exc).__name__} {exc}".lower()
-    return "503" in text or "unavailable" in text or "overloaded" in text or "high demand" in text
-
-
-def is_quota_error(exc: BaseException) -> bool:
-    text = f"{type(exc).__name__} {exc}".lower()
-    return any(m in text for m in _QUOTA_MARKERS) or getattr(exc, "code", None) == 429 \
-        or getattr(exc, "status_code", None) == 429
 
 
 class FallbackLLM(LLMBackend):
@@ -212,6 +369,25 @@ class FallbackLLM(LLMBackend):
         self.fallback_reason: Optional[str] = None
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
+        self._local = threading.local()  # per-thread turn trace (Streamlit + scheduler share one instance)
+
+    # -- provenance -------------------------------------------------------
+    def begin_turn(self) -> None:
+        self._local.trace = []
+
+    def turn_trace(self) -> list[LLMCall]:
+        return list(getattr(self._local, "trace", []) or [])
+
+    @property
+    def last_call(self) -> Optional[LLMCall]:
+        trace = getattr(self._local, "trace", None)
+        return trace[-1] if trace else getattr(self._local, "last", None)
+
+    def _record(self, call: LLMCall) -> None:
+        self._local.last = call
+        trace = getattr(self._local, "trace", None)
+        if trace is not None:
+            trace.append(call)
 
     @property
     def name(self) -> str:  # type: ignore[override]
@@ -226,12 +402,18 @@ class FallbackLLM(LLMBackend):
             self.fallback_active, self.fallback_reason = (True, reason) if enabled else (False, None)
 
     def _call(self, method: str, *args):
-        if self.fallback_active or self.primary is None:
+        if self.primary is None:
+            self._record(LLMCall(task=method, served_by=self.fallback.name, requested=self.fallback.name))
             return getattr(self.fallback, method)(*args)
+        if self.fallback_active:
+            out = getattr(self.fallback, method)(*args)
+            self._record(LLMCall(task=method, served_by=self.fallback.name, requested=self.primary.name,
+                                 fallback_reason=self.fallback_reason))
+            return out
         try:
-            return getattr(self.primary, method)(*args)
+            out = getattr(self.primary, method)(*args)
         except Exception as exc:  # noqa: BLE001 - provider SDKs raise many types
-            self.last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            self.last_error = f"{error_kind(exc)} {type(exc).__name__}: {str(exc)[:200]}"
             if not self.auto_fallback:
                 raise
             if is_quota_error(exc):
@@ -241,7 +423,19 @@ class FallbackLLM(LLMBackend):
                 log.warning("LLM 429/quota -> switching to mock LLM: %s", self.last_error)
             else:
                 log.warning("LLM call failed (%s) -> mock for this call only", self.last_error)
-            return getattr(self.fallback, method)(*args)
+            inner = getattr(self.primary, "last_call", None)
+            out = getattr(self.fallback, method)(*args)
+            self._record(LLMCall(task=method, served_by=self.fallback.name,
+                                 requested=inner.requested if inner else self.primary.name,
+                                 attempts=list(inner.attempts) if inner else [error_kind(exc)],
+                                 fallback_reason=self.last_error))
+            return out
+        inner = getattr(self.primary, "last_call", None)
+        if isinstance(inner, LLMCall) and inner.task == method:
+            self._record(inner)
+        else:
+            self._record(LLMCall(task=method, served_by=self.primary.name, requested=self.primary.name))
+        return out
 
     def triage(self, masked_text: str, history: Sequence[str] = ()) -> TriageResult:
         return self._call("triage", masked_text, history)

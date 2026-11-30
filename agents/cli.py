@@ -41,6 +41,8 @@ def _print_turn(assistant: GcsAssistant, reply, emails_before: int) -> None:
           f"llm={reply.llm_backend}{' (FALLBACK)' if reply.llm_fallback_active else ''}"
           f"{' | AI LOCKED' if reply.ai_locked else ''}]")
     print(reply.text or "(AI silent - conversation is with a human)")
+    if reply.llm_calls and reply.llm_backend != "mock":
+        print(f"  llm calls{' (DEGRADED)' if reply.llm_degraded else ''}:", " | ".join(reply.llm_calls))
     if reply.actions:
         print("  actions:", ", ".join(reply.actions))
     for e in assistant.deps.bus.all()[emails_before:]:
