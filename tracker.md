@@ -200,3 +200,5 @@
 | `9fdee5b` | 4 | docs(tracker): record Part A and Phase 4 commit hashes |
 | `e231026` | 5A | fix(llm): exact FAQ numerals, fast main model, per-model circuit breaker — 441 tests |
 | `6f445e4` | 5 | feat(phase5): Streamlit CPaaS simulator, transcript miner, 95% eval gate — 481 tests |
+| `da2e261` | 5 | docs(tracker): record Phase 5 commit hashes |
+| `46ccf65` | 5 | style(ui): remove emojis from the Streamlit app (plain-text labels/status words) — 483 tests |
