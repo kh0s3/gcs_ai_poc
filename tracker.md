@@ -173,3 +173,6 @@
 | `1073ad8` | 2 | feat(rag): Phase 2 - staff/handoff config, completed static RAG docs, transcripts, scoped ChromaDB engine + 137 tests |
 | `8150c3c` | 2 | docs(tracker): record Phase 2 commit hash |
 | `74fa85a` | 2F+3 | feat(agents): Phase 3 - Atlas/Bridge/Course/Dock, LLM adapter, LangGraph + housekeeping (BoB Finance, markers, rag API docs) — 323 tests |
+| `67e820b` | 3 | docs(tracker): record Phase 3 commit hash |
+| `98bf52b` | A | fix(llm): Gemini transport resilience, model ladder and honest provenance — 349 tests |
+| `f8d7451` | 4 | feat(phase4): persisted email bus, staff-reply wake-ups, APScheduler SLA monitor — 433 tests |
