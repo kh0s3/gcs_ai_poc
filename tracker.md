@@ -144,4 +144,4 @@
 | `b4a31d8` | 1 | docs(tracker): record Phase 1 commit hash |
 | `1073ad8` | 2 | feat(rag): Phase 2 - staff/handoff config, completed static RAG docs, transcripts, scoped ChromaDB engine + 137 tests |
 | `8150c3c` | 2 | docs(tracker): record Phase 2 commit hash |
-| _(this commit)_ | 2F+3 | feat(agents): Phase 3 - Atlas/Bridge/Course/Dock, LLM adapter, LangGraph + housekeeping (BoB Finance, markers, rag API docs) — 323 tests |
+| `74fa85a` | 2F+3 | feat(agents): Phase 3 - Atlas/Bridge/Course/Dock, LLM adapter, LangGraph + housekeeping (BoB Finance, markers, rag API docs) — 323 tests |
